@@ -1,11 +1,13 @@
 # SPDX-FileCopyrightText: 2026 Artem Pastukhov
 # SPDX-License-Identifier: GPL-3.0-only
+from datetime import datetime
+
 import pytest
 
 from miocooker import profiles
 from miocooker.cooker import Cooker, CookerStatus
 from miocooker.protocol import MiioDeviceError
-from conftest import KEEP_WARM, RUNNING, WAITING
+from conftest import HOLD_RUNNING, KEEP_WARM, RUNNING, WAITING
 
 
 def cooker_for(fake) -> Cooker:
@@ -18,7 +20,8 @@ def test_keep_warm_status():
   assert (status.stage, status.stage_state, status.finished) == ("1000004200", 16, True)
   assert status.temperature is None
   assert status.start_time == "10:41"
-  assert (status.remaining, status.duration, status.cooking_delayed) == (114, 60, 695)
+  # Outside a scheduled wait t_precook is no ready time: it stays behind while the meal is kept warm.
+  assert (status.remaining, status.duration, status.ready_minute) == (114, 60, None)
   assert (status.hardware_version, status.firmware_version) == (3, 26)
   assert status.favorite == "0104"
 
@@ -26,7 +29,7 @@ def test_keep_warm_status():
 def test_waiting_status():
   status = CookerStatus.from_values(WAITING)
   assert (status.mode, status.stage, status.temperature) == ("waiting", None, 22)
-  assert (status.start_time, status.remaining, status.cooking_delayed) == (None, 60, None)
+  assert (status.start_time, status.remaining, status.ready_minute) == (None, 60, None)
 
 
 def test_running_status():
@@ -38,7 +41,7 @@ def test_running_status():
 
 def test_integer_temp_and_short_replies():
   status = CookerStatus.from_values(["precook", 1, "null", 21, "769", "1180", 60])
-  assert (status.mode, status.menu, status.temperature, status.cooking_delayed) == ("precook", "0001", 21, 1180)
+  assert (status.mode, status.menu, status.temperature, status.ready_minute) == ("precook", "0001", 21, 1180)
   with pytest.raises(ValueError):
     CookerStatus.from_values(["waiting"])
   with pytest.raises(ValueError):
@@ -111,6 +114,121 @@ def test_with_duration():
       profiles.with_duration(profiles.PROFILES["MODEL_NORMAL_GROUP1"][program], minutes)
 
 
+def test_which_programs_start_later():
+  # The flag of byte 2: rice, porridge, reheating and the like; not cake, yoghurt or keeping warm.
+  # The pressure models schedule their express rice instead of plain cooking.
+  always = {"jingzhu", "kuaizhu", "zhuzhou", "refan", "sweet_rice"}
+  for group, programs in profiles.PROFILES.items():
+    extra = {"quick_rice"} if group == "MODEL_PRESSURE" else {"cooking"}
+    assert {name for name, profile in programs.items() if profiles.can_schedule(profile)} == always | extra, group
+
+
+def test_with_delay():
+  group = profiles.PROFILES["MODEL_NORMAL_GROUP1"]
+  profile = group["zhuzhou"]
+  changed = bytes.fromhex(profiles.with_delay(profile, 125, datetime(2026, 12, 3, 18, 59, 30)))
+  # The cooker is told when the dish is ready: 125 minutes after 19:00 plus the 90 of the porridge.
+  # Byte 9 carries the flag and the hour, byte 10 the minute under the flag of auto keep warm.
+  assert (changed[9], changed[10]) == (0x80 | 22, 0x80 | 35)
+  assert changed[:9] == bytes.fromhex(profile)[:9] and changed[11:-2] == bytes.fromhex(profile)[11:-2]
+  assert int.from_bytes(changed[-2:], "big") == profiles.checksum(changed[:-2])
+  reheated = bytes.fromhex(profiles.with_delay(group["refan"], 60, datetime(2026, 12, 3, 12, 0)))
+  assert (reheated[9], reheated[10]) == (0x80 | 13, 30)  # no auto keep warm to keep
+  noon = datetime(2026, 12, 3, 12, 0)
+  for program in ("cake", "yoghurt", "baowen"):
+    with pytest.raises(ValueError, match="cannot be started later"):
+      profiles.with_delay(group[program], 60, noon)
+  for minutes in (0, -5, True, "60", 60.0):
+    with pytest.raises(ValueError, match="at least 1"):
+      profiles.with_delay(profile, minutes, noon)
+  # Past midnight is simply tomorrow: 23:30, an hour and the 90 minutes of the porridge.
+  sent = profiles.with_delay(profile, 60, datetime(2026, 12, 3, 23, 30))
+  assert profiles.ready_time(sent) == (2, 0)
+  assert tuple(bytes.fromhex(sent)[9:11]) == (0x80 | 2, 0x80 | 0)
+  # The delay and the program together stay within a day: beyond that the time of day would be ambiguous.
+  assert profiles.ready_time(profiles.with_delay(profile, 1349, noon)) == (11, 59)  # the next day
+  with pytest.raises(ValueError, match="within a day"):
+    profiles.with_delay(profile, 1350, noon)
+  # A sous-vide hold is a yoghurt packet and starts now or not at all.
+  with pytest.raises(ValueError, match="cannot be started later"):
+    profiles.with_delay(profiles.hold_profile("MODEL_NORMAL_GROUP1", 63, 90), 60, noon)
+
+
+def test_live_temperatures():
+  # The last two bytes of `custom`: the bottom sensor, the value `temp` shows while idle, then a second one.
+  assert CookerStatus.from_values(KEEP_WARM).live_temperatures == (0x40, 0x4B)
+  assert CookerStatus.from_values(HOLD_RUNNING).live_temperatures == (0x3C, 0x32)
+  waiting = CookerStatus.from_values(WAITING)
+  assert (waiting.live_temperatures[0], waiting.temperature) == (22, 22)
+  short = CookerStatus.from_values(["running", "0001", "03000000ff", "031e0b23", "39", "-1", "60"])
+  assert short.live_temperatures is None
+  assert CookerStatus.from_values([*WAITING[:-1], "zz" * 16]).live_temperatures is None
+
+
+def test_sealed():
+  for programs in profiles.PROFILES.values():
+    for profile in programs.values():
+      raw = bytes.fromhex(profiles.sealed(profile))
+      assert int.from_bytes(raw[-2:], "big") == profiles.checksum(raw[:-2])
+  group = profiles.PROFILES["MODEL_NORMAL_GROUP1"]
+  assert profiles.sealed(group["kuaizhu"]) == group["kuaizhu"]  # a matching checksum stays
+  # Two factory profiles were captured with other bytes in place of the checksum.
+  sealed = profiles.sealed(group["sweet_rice"])
+  assert sealed != group["sweet_rice"] and sealed[:-4] == group["sweet_rice"][:-4]
+  assert profiles.sealed(sealed) == sealed
+
+
+def test_hold_profile():
+  factory = bytes.fromhex(profiles.PROFILES["MODEL_NORMAL_GROUP1"]["yoghurt"])
+  held = bytes.fromhex(profiles.hold_profile("MODEL_NORMAL_GROUP1", 63, 90))
+  # Changed: the time, the shortest allowed time, the band of 39/40 °C and the powers; the rest is the factory packet.
+  assert [offset for offset in range(len(held) - 2) if held[offset] != factory[offset]] == [
+    3, 4, 7, 72, 73, 92, 93, 99, 103, 105, 106,
+  ]
+  assert (held[3], held[4], held[7], held[8]) == (1, 30, 0, 0)
+  assert (held[72], held[92], held[99], held[103], held[106]) == (62, 63, 63, 62, 63)
+  assert (held[73], held[93], held[105]) == (16, 16, 16)
+  assert int.from_bytes(held[-2:], "big") == profiles.checksum(held[:-2])
+  assert profiles.profile_times(held.hex()).minutes == 90
+  # Only whole numbers within what the cooker is known to hold.
+  for target, minutes in ((29, 90), (86, 90), (63, 0), (63, 721), ("63", 90), (63, 90.0), (True, 90)):
+    with pytest.raises(ValueError):
+      profiles.hold_profile("MODEL_NORMAL_GROUP1", target, minutes)
+  for group in ("MODEL_NORMAL_GROUP1", "MODEL_NORMAL_GROUP2", "MODEL_NORMAL1"):
+    assert profiles.hold_profile(group, 63, 90) == held.hex()
+  # The pressure models keep another layout.
+  with pytest.raises(ValueError, match="no known constant-temperature"):
+    profiles.hold_profile("MODEL_PRESSURE", 63, 90)
+  assert [group for group in profiles.PROFILES if profiles.holds(group)] == [
+    "MODEL_NORMAL_GROUP1", "MODEL_NORMAL_GROUP2", "MODEL_NORMAL1",
+  ]
+
+
+async def test_hold_sends_the_packet(fake_cooker):
+  fake_cooker.outcomes["set_start"] = [["ok"]]
+  cooker = cooker_for(fake_cooker)
+  try:
+    sent = await cooker.hold(63, 90)
+  finally:
+    cooker.close()
+  assert sent == profiles.hold_profile(profiles.DEFAULT_GROUP, 63, 90)
+  assert fake_cooker.requests[0] == {"id": 1, "method": "set_start", "params": [sent]}
+
+
+async def test_start_seals_what_it_sends(fake_cooker):
+  fake_cooker.outcomes["set_start"] = [["ok"]]
+  cooker = cooker_for(fake_cooker)
+  factory = profiles.PROFILES["MODEL_NORMAL_GROUP1"]["sweet_rice"]
+  try:
+    sent = await cooker.start("sweet_rice")
+    raw = await cooker.start(factory.upper())
+  finally:
+    cooker.close()
+  assert sent == profiles.sealed(factory) == raw
+  assert sent != factory
+  assert [request["params"] for request in fake_cooker.requests] == [[sent], [raw]]
+
+
 async def test_info_updates_model(fake_cooker):
   fake_cooker.outcomes["miio.info"] = [{
     "model": "chunmi.cooker.normal3", "firmware_version": "1.2.8", "hardware_version": "V3",
@@ -167,6 +285,22 @@ async def test_start_with_another_duration(fake_cooker):
   finally:
     cooker.close()
   assert sent == profiles.with_duration(profiles.profile_hex("MODEL_NORMAL_GROUP1", "zhuzhou"), 120)
+  assert profiles.profile_times(sent).minutes == 120
+  assert [request["params"] for request in fake_cooker.requests] == [[sent]]
+
+
+async def test_start_with_a_delay(fake_cooker):
+  fake_cooker.outcomes["set_start"] = [["ok"]]
+  cooker = cooker_for(fake_cooker)
+  now = datetime(2026, 12, 3, 18, 59, 30)
+  try:
+    sent = await cooker.start("zhuzhou", 120, delay=125, now=now)
+    with pytest.raises(ValueError, match="cannot be started later"):
+      await cooker.start("cake", delay=60, now=now)
+  finally:
+    cooker.close()
+  shorter = profiles.with_duration(profiles.profile_hex("MODEL_NORMAL_GROUP1", "zhuzhou"), 120)
+  assert sent == profiles.with_delay(shorter, 125, now)
   assert profiles.profile_times(sent).minutes == 120
   assert [request["params"] for request in fake_cooker.requests] == [[sent]]
 

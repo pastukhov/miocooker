@@ -4,22 +4,26 @@
 
 from datetime import datetime, timedelta
 
-from . import labels
+from . import labels, profiles
 from .cooker import Cooker, CookerStatus
 
 
-async def read_status(cooker: Cooker) -> tuple[CookerStatus, int | None]:
-  """Read the cooker and its temperature.
+async def current_temperature(cooker: Cooker, status: CookerStatus) -> int | None:
+  """The bottom temperature: `temp` while idle, the readings in `custom` while
+  busy, and the last value of the recorded curve on cookers that report neither."""
+  if status.temperature is not None:
+    return status.temperature
+  live = status.live_temperatures
+  if live is not None:
+    return live[0]
+  history = await cooker.temperature_history()
+  return history[-1] if history else None
 
-  While the cooker is busy `temp` carries times, so the temperature comes from
-  the last value of the recorded curve instead.
-  """
+
+async def read_status(cooker: Cooker) -> tuple[CookerStatus, int | None]:
+  """Read the cooker and its temperature."""
   status = await cooker.status()
-  temperature = status.temperature
-  if temperature is None:
-    history = await cooker.temperature_history()
-    temperature = history[-1] if history else None
-  return status, temperature
+  return status, await current_temperature(cooker, status)
 
 
 async def read_state(cooker: Cooker, language: str) -> dict:
@@ -41,16 +45,36 @@ def started_at(status: CookerStatus, now: datetime) -> str | None:
   return started.isoformat(timespec="seconds")
 
 
+def scheduled_start(status: CookerStatus, now: datetime) -> tuple[int, str] | None:
+  """Minutes until a scheduled start and the time of day the dish is then ready.
+
+  The start comes when the duration of the program is left before the ready
+  time. A time of day that has passed is the next day's, on the cooker as in
+  the app, except a start that has just gone by, which counts as due.
+  """
+  ready = status.ready_minute
+  if ready is None:
+    return None
+  wait = (ready - status.duration) % profiles.MINUTES_A_DAY - (now.hour * 60 + now.minute)
+  if wait < -1:
+    wait += profiles.MINUTES_A_DAY
+  return max(wait, 0), f"{ready // 60:02d}:{ready % 60:02d}"
+
+
 def state_payload(status: CookerStatus, *, temperature: int | None, language: str,
-                  now: datetime) -> dict:
-  """Build the state document; `temperature` comes from the temp history while busy.
+                  now: datetime, target: int | None = None) -> dict:
+  """Build the state document; `temperature` is the bottom temperature while busy.
 
   The cooker reports one `t_func` counter: minutes left while cooking and
-  minutes since it finished while keeping warm.
+  minutes since it finished while keeping warm. While it waits for a scheduled
+  start it is the minute of the day the schedule was set, which is no countdown,
+  so `delay` is counted from the ready time the cooker was given. `target` is
+  the water temperature of a hold the bridge started.
   """
   program = status.program
   cooking = status.mode in labels.ACTIVE_MODES
   keeping_warm = status.mode in labels.KEEP_WARM_MODES
+  scheduled = scheduled_start(status, now) if status.mode == "precook" else None
   return {
     "mode": status.mode,
     "mode_label": labels.mode_label(status.mode, language),
@@ -61,10 +85,12 @@ def state_payload(status: CookerStatus, *, temperature: int | None, language: st
     "stage_state": status.stage_state,
     "stage_label": labels.stage_label(status.stage_state, language),
     "temperature": temperature if temperature is not None else status.temperature,
-    "remaining": status.remaining if cooking else None,
+    "target": target if cooking else None,
+    "remaining": status.remaining if cooking and scheduled is None else None,
     "keep_warm_minutes": status.remaining if keeping_warm else None,
     "duration": status.duration,
-    "delay": status.cooking_delayed if not keeping_warm else None,
+    "delay": scheduled[0] if scheduled else None,
+    "ready_time": scheduled[1] if scheduled else None,
     "start_time": status.start_time,
     "started_at": started_at(status, now),
     "cooking": cooking,

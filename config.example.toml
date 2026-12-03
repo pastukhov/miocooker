@@ -26,6 +26,10 @@ devices = "devices.json"      # The cookers of the account with their tokens
 # Recommended with a manual token: keeps the Home Assistant device stable
 # across DHCP changes.
 # mac = "40:31:3C:12:34:56"
+# Sous-vide keeps the bottom sensor this many degrees above the water
+# temperature asked for: the sensor reads warmer than the water it holds.
+# Compare the water with a thermometer and correct the value if it is off.
+sensor_offset = 3
 
 [web]
 # A page with the state and the programs, http://127.0.0.1:8098 on the machine

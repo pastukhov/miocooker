@@ -22,6 +22,9 @@ WEB_PORT = 8098
 DID = re.compile(r"[\w.-]{1,64}")
 NAME = re.compile(r"[^\x00-\x1f\x7f]{1,64}")
 LANGUAGES = ("ru", "en")
+# In a constant-temperature hold the bottom sensor reads this much above the
+# water: measured once, it fell 3 °C within a minute after the heater stopped.
+SENSOR_OFFSET = 3
 
 
 @dataclass(frozen=True)
@@ -68,6 +71,7 @@ class Config:
   request_timeout: float = 5.0
   retries: int = 2
   allow_raw: bool = False
+  sensor_offset: int = SENSOR_OFFSET
   mqtt_host: str = "localhost"
   mqtt_port: int = 1883
   mqtt_tls: bool = False
@@ -199,6 +203,7 @@ def cooker_connection(cooker: dict, devices: Path | None) -> dict:
     "cooker_token": token.lower() if token else None,
     "cooker_model": model,
     "cooker_mac": normalize_mac(mac),
+    "sensor_offset": number(cooker, "sensor_offset", SENSOR_OFFSET, -10, 20, integer=True, label="cooker.sensor_offset"),
   }
 
 

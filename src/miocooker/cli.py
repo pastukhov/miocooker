@@ -19,6 +19,7 @@ from .config import Config, load_config
 from .cooker import cooker_from_config
 from .protocol import MiioError, discover
 from .state import read_status, state_payload
+from .xiaomi import qr
 from .xiaomi.errors import XiaomiError
 
 LOG = logging.getLogger("miocooker")
@@ -42,11 +43,21 @@ def arguments(argv=None):
   login.add_argument(
     "--qr-image", type=Path, help="Where to save the QR code; default login-qr.png next to login.json",
   )
+  login.add_argument(
+    "--qr-wait", type=float, default=qr.QR_WAIT, metavar="SECONDS",
+    help="How long to keep replacing an expired QR code; default 300 seconds",
+  )
   login.add_argument("--show-token", action="store_true", help="Print the tokens instead of masking them")
   commands.add_parser("mqtt", help="Run the MQTT bridge")
   start = commands.add_parser("start", help="Start a program by id or a raw hex profile")
   start.add_argument("program", metavar="PROGRAM")
   start.add_argument("--minutes", type=int, help="Another duration, within the program's range")
+  start.add_argument("--delay", type=int, metavar="MINUTES", help="Start the program this many minutes from now")
+  hold = commands.add_parser(
+    "hold", help="Keep the water at a temperature for some minutes (sous-vide); the cooker ends by itself",
+  )
+  hold.add_argument("--temperature", type=int, required=True, help="Water temperature in °C")
+  hold.add_argument("--minutes", type=int, required=True, help="How long to keep it")
   raw = commands.add_parser("raw", help="Send any miIO command; needs allow_raw = true")
   raw.add_argument("method")
   raw.add_argument("params", nargs="?", default="[]", help="JSON list of parameters")
@@ -72,7 +83,7 @@ async def run(args, config: Config | None) -> bool:
 
       qr_image = args.qr_image or config.xiaomi_credentials.parent / "login-qr.png"
       async with aiohttp.ClientSession() as session:
-        records = await sign_in(session, config, qr_image)
+        records = await sign_in(session, config, qr_image, qr_wait=args.qr_wait)
       for line in report(records, config.xiaomi_devices, show_token=args.show_token):
         print(line)
       if not records:
@@ -104,14 +115,19 @@ async def run(args, config: Config | None) -> bool:
       elif args.command == "start":
         if profiles.valid_profile_hex(args.program) and not config.allow_raw:
           raise ValueError("Starting a raw profile needs allow_raw = true")
-        started = await cooker.start(args.program, args.minutes)
+        started = await cooker.start(args.program, args.minutes, delay=args.delay)
         LOG.info(
-          "Started %s%s", args.program if started == args.program.lower() else started[:8] + "…",
+          "Started %s%s%s", args.program if started == args.program.lower() else started[:8] + "…",
+          f" in {args.delay} minutes" if args.delay is not None else "",
           f" for {args.minutes} minutes" if args.minutes is not None else "",
         )
       elif args.command == "stop":
         await cooker.stop()
         LOG.info("Cooking stopped")
+      elif args.command == "hold":
+        # The water is what is asked for; the sensor reads a little above it.
+        await cooker.hold(args.temperature + config.sensor_offset, args.minutes)
+        LOG.info("Keeping the water at %s °C for %s minutes", args.temperature, args.minutes)
       elif args.command == "raw":
         if not config.allow_raw:
           raise ValueError("raw commands are disabled; set allow_raw = true")

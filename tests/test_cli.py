@@ -84,13 +84,26 @@ async def test_login_without_any_cooker(tmp_path, fake_endpoints, fake_xiaomi):
   assert json.loads((tmp_path / "devices.json").read_text())["cookers"] == []
 
 
-async def test_expired_qr_code(tmp_path, fake_endpoints, fake_xiaomi, lan):
+async def test_qr_code_nobody_scanned(tmp_path, fake_endpoints, fake_xiaomi, lan):
   from miocooker.xiaomi.errors import AuthenticationError
 
   fake_xiaomi.scan = None
-  with pytest.raises(AuthenticationError, match="Xiaomi QR sign-in failed or expired"):
-    await login(write(tmp_path), None)
+  with pytest.raises(AuthenticationError, match="Xiaomi QR sign-in was not confirmed"):
+    await login(write(tmp_path), None, "--qr-wait", "0")
   assert not (tmp_path / "login.json").exists() and not (tmp_path / "devices.json").exists()
+
+
+async def test_expired_qr_code_is_replaced(tmp_path, capsys, fake_endpoints, fake_xiaomi, rice_cooker):
+  from miocooker.xiaomi import qr
+
+  fake_xiaomi.devices[1]["localip"] = "127.0.0.1"
+  fake_xiaomi.scans = [None, None]
+  out = await login(write(tmp_path), capsys)
+  # Every new code is named on the terminal, so the reader knows to open the file again.
+  assert f"Open {tmp_path / 'login-qr.png'} and scan the QR code in Xiaomi Home." in out
+  assert out.count(f"The QR code has expired; open {tmp_path / 'login-qr.png'} again for a new one.") == 2
+  assert f"{COOKER}\tbbbb…bbbb\ttoken verified on the LAN" in out
+  assert cli.arguments(("login",)).qr_wait == qr.QR_WAIT
 
 
 def test_messages_without_a_cooker(tmp_path, caplog):
@@ -108,10 +121,57 @@ def test_usage():
   with pytest.raises(SystemExit) as done:
     cli.main(["--version"])
   assert done.value.code == 0
-  for arguments in (["nonsense"], ["start"], []):
+  for arguments in (["nonsense"], ["start"], [], ["hold"], ["hold", "--temperature", "60"]):
     with pytest.raises(SystemExit) as done:
       cli.main(arguments)
     assert done.value.code == 2
+
+
+def test_start_command(tmp_path, caplog, monkeypatch):
+  import logging
+
+  calls = []
+  caplog.set_level(logging.INFO)
+
+  class Cooker:
+    async def start(self, program, minutes=None, *, delay=None):
+      calls.append((program, minutes, delay))
+      return program
+
+    def close(self):
+      pass
+
+  monkeypatch.setattr(cli, "cooker_from_config", lambda config: Cooker())
+  config = write(tmp_path)
+  assert cli.main(["-c", str(config), "start", "zhuzhou", "--minutes", "120"]) == 0
+  assert cli.main(["-c", str(config), "start", "kuaizhu", "--delay", "60"]) == 0
+  assert calls == [("zhuzhou", 120, None), ("kuaizhu", None, 60)]
+  assert "Started zhuzhou for 120 minutes" in caplog.text
+  assert "Started kuaizhu in 60 minutes" in caplog.text
+
+
+def test_hold_command(tmp_path, caplog, monkeypatch):
+  import logging
+
+  calls = []
+  caplog.set_level(logging.INFO)
+
+  class Cooker:
+    async def hold(self, target, minutes):
+      calls.append((target, minutes))
+
+    def close(self):
+      pass
+
+  monkeypatch.setattr(cli, "cooker_from_config", lambda config: Cooker())
+  config = write(tmp_path)
+  assert cli.main(["-c", str(config), "hold", "--temperature", "60", "--minutes", "90"]) == 0
+  # The water is what is asked for; the sensor is held above it by the configured offset.
+  assert calls == [(63, 90)]
+  assert "Keeping the water at 60 °C for 90 minutes" in caplog.text
+  config = write(tmp_path, CONFIG.replace("[mqtt]", "[cooker]\nsensor_offset = 0\n[mqtt]"))
+  assert cli.main(["-c", str(config), "hold", "--temperature", "60", "--minutes", "90"]) == 0
+  assert calls == [(63, 90), (60, 90)]
 
 
 def test_raw_parameters_are_checked_as_json(tmp_path):

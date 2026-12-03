@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 import asyncio
 import json
+from datetime import datetime
 
 import pytest
 from types import SimpleNamespace
@@ -9,7 +10,7 @@ from types import SimpleNamespace
 from miocooker import profiles
 from miocooker.cooker import CookerStatus
 from miocooker.protocol import MiioError
-from conftest import RUNNING, make_bridge
+from conftest import HOLD_RUNNING, RUNNING, make_bridge
 
 async def test_start_command():
   bridge, cooker, broker = make_bridge()
@@ -30,7 +31,9 @@ async def test_stop_and_status_commands():
   assert stopped["ok"] is True and ("stop",) in cooker.calls
   status = await bridge._execute(broker, b'{"action":"status","request_id":42}')
   assert (status["ok"], status["request_id"], status["state"]["mode"]) == (True, 42, "autokeepwarm")
-  assert cooker.calls[-2:] == [("status",), ("history",)]
+  # The temperature travels in the status itself; the recorded curve is not asked for.
+  assert cooker.calls[-2:] == [("status",), ("status",)]
+  assert status["state"]["temperature"] == 64
 
 
 async def test_raw_is_disabled_by_default():
@@ -49,7 +52,7 @@ async def test_raw_when_allowed():
   profile = profiles.profile_hex("MODEL_NORMAL_GROUP1", "cake")
   started = await bridge._execute(broker, json.dumps({"action": "start", "profile_hex": profile}).encode())
   assert (started["ok"], started["program"]) == (True, None)
-  assert cooker.calls[3] == ("start", profile, None)
+  assert cooker.calls[2] == ("start", profile, None)
 
 
 async def test_start_with_another_duration():
@@ -65,7 +68,99 @@ async def test_start_with_another_duration():
     assert (result["ok"], result.get("minutes")) == (False, None), minutes
     assert "'minutes' must be a whole number" in result["error"], minutes
   # Only the first command reached the cooker, followed by its state read.
-  assert [call[0] for call in cooker.calls] == ["start", "status", "history"]
+  assert [call[0] for call in cooker.calls] == ["start", "status"]
+
+
+async def test_start_with_a_delay():
+  bridge, cooker, broker = make_bridge()
+  result = await bridge._execute(broker, b'{"action":"start","profile":"kuaizhu","delay":120}')
+  assert (result["ok"], result["program"], result["delay"]) == (True, "kuaizhu", 120)
+  factory = profiles.profile_hex("MODEL_NORMAL_GROUP1", "kuaizhu")
+  assert cooker.calls[0] == ("start", factory, None, 120)
+  assert result["profile"] == profiles.with_delay(factory, 120, cooker.clock)
+  assert bytes.fromhex(result["profile"])[9] & 0x80  # the flag of a later start
+  # The state read afterwards says the cooker waits for the start, and when the dish is ready.
+  assert (result["state"]["mode"], result["state"]["ready_time"], result["state"]["remaining"]) == ("precook", "14:40", None)
+  # The number must be whole; the cooker client checks that the delay and the program fit in a day.
+  for delay in ('"120"', "120.5", "true", "[120]"):
+    result = await bridge._execute(broker, f'{{"action":"start","profile":"kuaizhu","delay":{delay}}}'.encode())
+    assert (result["ok"], result.get("delay")) == (False, None), delay
+    assert "'delay' must be a whole number" in result["error"], delay
+  for delay in ("0", "-5"):
+    result = await bridge._execute(broker, f'{{"action":"start","profile":"kuaizhu","delay":{delay}}}'.encode())
+    assert (result["ok"], "at least 1" in result["error"]) == (False, True), delay
+  # Past midnight the dish is ready the next day; a delay of a day with the program is not sent.
+  cooker.clock = datetime(2026, 12, 3, 23, 30)
+  result = await bridge._execute(broker, b'{"action":"start","profile":"kuaizhu","delay":60}')
+  assert result["ok"] is True and profiles.ready_time(result["profile"]) == (1, 10)
+  result = await bridge._execute(broker, b'{"action":"start","profile":"kuaizhu","delay":1400}')
+  assert result["ok"] is False and "within a day" in result["error"]
+  # The four malformed numbers never reached the cooker client; the four values it rejected sent nothing.
+  assert [call[0] for call in cooker.calls] == ["start", "status", "start", "start", "start", "status", "start"]
+
+
+async def test_hold_command():
+  bridge, cooker, broker = make_bridge()
+  result = await bridge._execute(broker, b'{"action":"hold","temperature":60,"minutes":90}')
+  assert (result["ok"], result["action"], result["temperature"], result["minutes"]) == (True, "hold", 60, 90)
+  # The sensor is held above the water, which reads lower.
+  assert (result["sensor_target"], cooker.calls[0]) == (63, ("hold", 63, 90))
+  assert result["profile"] == profiles.hold_profile("MODEL_NORMAL_GROUP1", 63, 90)
+  assert bridge.hold == {"temperature": 60, "minutes": 90}
+  # While the cooker runs the hold the state names its target; once idle, it is forgotten.
+  cooker.value = CookerStatus.from_values(HOLD_RUNNING)
+  state = await bridge._publish_state(broker, cooker.value)
+  assert (state["target"], state["program"], state["temperature"]) == (60, "yoghurt", 60)
+  cooker.value = CookerStatus.from_values(RUNNING)  # a program started at the panel
+  state = await bridge._publish_state(broker, cooker.value)
+  assert state["target"] is None and bridge.hold is None
+  # A hold with another offset of the sensor.
+  bridge, cooker, broker = make_bridge(sensor_offset=0)
+  result = await bridge._execute(broker, b'{"action":"hold","temperature":60,"minutes":90}')
+  assert cooker.calls[0] == ("hold", 60, 90) and result["sensor_target"] == 60
+
+
+async def test_hold_needs_whole_numbers_in_range():
+  bridge, cooker, broker = make_bridge()
+  for payload in (
+    b'{"action":"hold"}', b'{"action":"hold","temperature":60}',
+    b'{"action":"hold","temperature":"60","minutes":90}', b'{"action":"hold","temperature":60.5,"minutes":90}',
+    b'{"action":"hold","temperature":true,"minutes":90}', b'{"action":"hold","temperature":60,"minutes":[90]}',
+  ):
+    result = await bridge._execute(broker, payload)
+    assert (result["ok"], "whole-number" in result["error"]) == (False, True), payload
+  assert cooker.calls == []
+  # The range is the cooker client's to check.
+  result = await bridge._execute(broker, b'{"action":"hold","temperature":20,"minutes":90}')
+  assert result["ok"] is False and "30 to 85" in result["error"]
+  result = await bridge._execute(broker, b'{"action":"hold","temperature":60,"minutes":2000}')
+  assert result["ok"] is False and "1 to 720" in result["error"]
+  assert bridge.hold is None and cooker.calls == []
+
+
+async def test_a_program_replaces_the_hold():
+  bridge, cooker, broker = make_bridge()
+  await bridge._execute(broker, b'{"action":"hold","temperature":60,"minutes":90}')
+  await bridge._execute(broker, b'{"action":"start","profile":"kuaizhu"}')
+  assert bridge.hold is None
+
+
+async def test_a_refused_start_leaves_the_hold():
+  # The hold goes on while it is running, whatever a bad command or a cooker that did not answer.
+  bridge, cooker, broker = make_bridge()
+  await bridge._execute(broker, b'{"action":"hold","temperature":60,"minutes":90}')
+  cooker.calls.clear()
+  for payload in (
+    b'{"action":"start","profile":"no-such-program"}', b'{"action":"start","profile":"kuaizhu","minutes":"30"}',
+    json.dumps({"action": "start", "profile": profiles.profile_hex("MODEL_NORMAL_GROUP1", "cake")}).encode(),
+  ):
+    result = await bridge._execute(broker, payload)
+    assert (result["ok"], result["state"]) == (False, None), payload
+  assert cooker.calls == [] and bridge.hold == {"temperature": 60, "minutes": 90}
+  cooker.fail = True
+  result = await bridge._execute(broker, b'{"action":"start","profile":"kuaizhu"}')
+  assert result["ok"] is False and [call[0] for call in cooker.calls] == ["start"]
+  assert bridge.hold == {"temperature": 60, "minutes": 90}
 
 
 async def test_raw_profile_needs_opt_in():
@@ -110,7 +205,13 @@ async def test_state_is_published_only_when_it_changes():
   states = broker.to(bridge.topics.state)
   assert len(states) == 2
   assert (states[0]["mode"], states[1]["mode"]) == ("autokeepwarm", "running")
-  assert states[1]["temperature"] == 62
+  # The reading in the status stands in for `temp`, which carries a time while the cooker works.
+  assert (states[0]["temperature"], states[1]["temperature"]) == (64, 83)
+  assert ("history",) not in cooker.calls
+  # A cooker that reports no readings in `custom` is asked for its recorded curve.
+  cooker.value = CookerStatus.from_values([*RUNNING[:11], "ffffffffffff011e"])
+  state = await bridge._publish_state(broker, cooker.value)
+  assert state["temperature"] == 62 and cooker.calls[-1] == ("history",)
 
 
 async def drive_poll(bridge, broker, until, timeout=5):

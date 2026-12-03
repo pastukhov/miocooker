@@ -9,6 +9,7 @@ captured from the Mi Home app. See NOTICE for the sources.
 
 import json
 from dataclasses import dataclass
+from datetime import datetime
 from importlib import resources
 
 PROFILE_LENGTHS = {228, 242}
@@ -106,6 +107,21 @@ def checksum(payload: bytes) -> int:
   return crc & 0xFFFF
 
 
+def _sealed(data: bytearray) -> str:
+  """The packet with the checksum of all its other bytes at the end."""
+  data[-2], data[-1] = divmod(checksum(data[:-2]), 256)
+  return data.hex()
+
+
+def sealed(profile: str) -> str:
+  """The same profile with its checksum computed afresh.
+
+  The app sends nothing else: two of the factory profiles carry a checksum
+  that does not match their bytes.
+  """
+  return _sealed(bytearray(bytes.fromhex(profile)))
+
+
 def profile_times(profile: str) -> ProfileTimes:
   """Read the time fields from the header of a profile.
 
@@ -134,9 +150,103 @@ def with_duration(profile: str, minutes: int) -> str:
     raise ValueError(f"The duration must be from {times.minutes_min} to {times.minutes_max} minutes")
   data = bytearray(bytes.fromhex(profile))
   data[3], data[4] = divmod(minutes, 60)
-  crc = checksum(data[:-2])
-  data[-2], data[-1] = crc >> 8, crc & 0xFF
-  return data.hex()
+  return _sealed(data)
+
+
+SCHEDULE_FLAG = 0x40  # byte 2: the program may be given a time to be ready
+READY_FLAG = 0x80     # byte 9: bytes 9 and 10 then say at what time of day the dish is ready
+MINUTES_A_DAY = 24 * 60
+
+
+def can_schedule(profile: str) -> bool:
+  """Whether the program may be started later, which the cooker offers by a ready time."""
+  return bool(bytes.fromhex(profile)[2] & SCHEDULE_FLAG)
+
+
+def ready_time(profile: str) -> tuple[int, int]:
+  """The hour and minute of the day a scheduled profile says the dish is ready at."""
+  data = bytes.fromhex(profile)
+  return data[9] & 0x7f, data[10] & 0x7f
+
+
+def with_delay(profile: str, minutes: int, now: datetime) -> str:
+  """The profile with its start `minutes` from now, set the way the app sets it.
+
+  The cooker is told the time of day the dish is to be ready, in the hours and
+  minutes of bytes 9 and 10; it starts by itself when the duration of the
+  program is left. The clock of the cooker is taken to agree with `now`, and
+  the start is never earlier than asked: it is the next whole minute plus the
+  delay. A time of day that lies past midnight is simply tomorrow's, on the
+  cooker as in the app, so a porridge may be ready in the morning; the delay
+  and the program together have to stay within a day for that to be unambiguous.
+  """
+  if not can_schedule(profile):
+    raise ValueError("This program cannot be started later")
+  if type(minutes) is not int or minutes < 1:
+    raise ValueError("The delay must be a whole number of minutes, at least 1")
+  duration = profile_times(profile).minutes
+  if minutes + duration >= MINUTES_A_DAY:
+    raise ValueError("The delay and the program together must stay within a day")
+  ready = now.hour * 60 + now.minute + int(now.second > 0) + minutes + duration
+  data = bytearray(bytes.fromhex(profile))
+  data[9] = READY_FLAG | ready // 60 % 24
+  data[10] = (data[10] & READY_FLAG) | ready % 60
+  return _sealed(data)
+
+
+HOLD = Program("hold", "", "Sous-vide", "Су-вид",
+               "Keeps the water at a set temperature for a set time",
+               "Держит воду при заданной температуре заданное время")
+HOLD_PROGRAM = "yoghurt"
+HOLD_POWER = 16  # with the factory 3, 5 and 2 a target above 40 °C is reached only very slowly
+HOLD_TARGETS = (30, 85)  # °C for the bottom sensor
+HOLD_MINUTES = (1, 720)
+_HOLD_HEAD = bytes.fromhex("0f27030091")
+_HOLD_LOW, _HOLD_HIGH = 0x27, 0x28
+
+
+def _hold_layout(profile: str) -> tuple[list[int], list[int]]:
+  """Offsets of the five temperature bytes and of the three powers in a yoghurt packet."""
+  raw = bytes.fromhex(profile)
+  head = raw.find(_HOLD_HEAD)
+  band = [] if head < 0 else [offset for offset in range(head + 1, len(raw) - 2)
+                              if raw[offset] in (_HOLD_LOW, _HOLD_HIGH)]
+  powers = [band[0] + 1, band[1] + 1, band[3] + 2] if len(band) == 5 else []
+  if len(band) != 5 or tuple(raw[offset] for offset in powers) != (0x03, 0x05, 0x02):
+    raise ValueError("This cooker model has no known constant-temperature program")
+  return band, powers
+
+
+def holds(group: str) -> bool:
+  """Whether the yoghurt packet of a model group is laid out as a hold needs."""
+  try:
+    _hold_layout(PROFILES[group][HOLD_PROGRAM])
+  except ValueError:
+    return False
+  return True
+
+
+def hold_profile(group: str, target: int, minutes: int) -> str:
+  """The packet of a constant-temperature hold: the yoghurt program with another target.
+
+  `target` is for the bottom sensor. The temperature band of the yoghurt packet
+  moves to it and its three powers rise to HOLD_POWER. The time becomes
+  `minutes`; the shortest allowed time is cleared, so that less than the
+  factory six hours is accepted.
+  """
+  if type(target) is not int or not HOLD_TARGETS[0] <= target <= HOLD_TARGETS[1]:
+    raise ValueError(f"The temperature must be from {HOLD_TARGETS[0]} to {HOLD_TARGETS[1]} °C")
+  if type(minutes) is not int or not HOLD_MINUTES[0] <= minutes <= HOLD_MINUTES[1]:
+    raise ValueError(f"The duration must be from {HOLD_MINUTES[0]} to {HOLD_MINUTES[1]} minutes")
+  data = bytearray(bytes.fromhex(PROFILES[group][HOLD_PROGRAM]))
+  band, powers = _hold_layout(PROFILES[group][HOLD_PROGRAM])
+  for offset in band:
+    data[offset] = target - 1 if data[offset] == _HOLD_LOW else target
+  for offset in powers:
+    data[offset] = HOLD_POWER
+  data[3], data[4] = divmod(minutes, 60)
+  data[7] = data[8] = 0
+  return _sealed(data)
 
 
 def valid_profile_hex(profile: str) -> bool:

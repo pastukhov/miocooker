@@ -14,8 +14,12 @@
       left: "до готовности", startIn: "до старта", keeping: "на подогреве", bottom: "температура дна",
       noData: "Нет данных", away: "Не отвечает", online: "На связи", connecting: "Подключение…",
       noBridge: "Шлюз не отвечает", control: "Управление", program: "Программа", duration: "Длительность",
+      temperature: "Температура",
       choose: "Выберите программу", unit: "мин", start: "Запустить", stop: "Остановить",
-      since: "с", degrees: "°C",
+      since: "с", degrees: "°C", target: "цель", bottom: "дно",
+      delay: "Начать через", ready: (time, tomorrow) => tomorrow ? `готово завтра к ${time}` : `готово к ${time}`,
+      later: (length) => `старт через ${length}`,
+      day: "вместе с программой дольше суток: уменьшите задержку",
       minutes: russian("минута", "минуты", "минут"), hours: russian("час", "часа", "часов"),
       started: (name, length) => `Запущено: ${name}${length ? ` (${length})` : ""}.`,
       stopped: "Остановлено.",
@@ -24,6 +28,8 @@
         invalid_command: "неверная команда", unreachable: "мультиварка не отвечает",
         timeout: "шлюз не ответил за минуту", rejected: "шлюз отклонил запрос",
         network: "шлюз не отвечает", duration: "длительность вне пределов программы",
+        temperature: "температура вне пределов", delay: "отложенный старт не меньше минуты",
+        day: "задержка и программа вместе дольше суток",
       },
       whileCooking: "Чтобы запустить другую программу, сначала остановите эту.",
       whileAway: "Проверьте, что мультиварка включена и подключена к сети.",
@@ -32,8 +38,12 @@
       left: "left to cook", startIn: "until start", keeping: "keeping warm", bottom: "bottom temperature",
       noData: "No data yet", away: "Not answering", online: "Connected", connecting: "Connecting…",
       noBridge: "Gateway not answering", control: "Controls", program: "Program", duration: "Duration",
+      temperature: "Temperature",
       choose: "Choose a program", unit: "min", start: "Start", stop: "Stop",
-      since: "since", degrees: "°C",
+      since: "since", degrees: "°C", target: "target", bottom: "bottom",
+      delay: "Start in", ready: (time, tomorrow) => tomorrow ? `ready tomorrow at ${time}` : `ready at ${time}`,
+      later: (length) => `starts in ${length}`,
+      day: "longer than a day with the program: a shorter delay",
       minutes: english("minute", "minutes"), hours: english("hour", "hours"),
       started: (name, length) => `Started: ${name}${length ? ` (${length})` : ""}.`,
       stopped: "Stopped.",
@@ -42,12 +52,15 @@
         invalid_command: "invalid command", unreachable: "the cooker is not answering",
         timeout: "the gateway did not answer within a minute", rejected: "the gateway rejected the request",
         network: "the gateway is not answering", duration: "a duration the program does not allow",
+        temperature: "a temperature the cooker does not hold", delay: "a later start of at least one minute",
+        day: "the delay and the program together are longer than a day",
       },
       whileCooking: "Stop the running program before starting another one.",
       whileAway: "Check that the cooker is plugged in and connected to the network.",
     },
   };
   const POLL_SECONDS = 3;
+  const MINUTES_A_DAY = 24 * 60;  // the cooker takes a time of day as the next one: a dish may be ready tomorrow
 
   const byId = (id) => document.getElementById(id);
   const RING = 2 * Math.PI * 190;  // the length of the ring around the coil
@@ -56,10 +69,14 @@
   const facts = byId("facts"), stop = byId("stop"), start = byId("start"), message = byId("message"), link = byId("link");
   const select = byId("program"), description = byId("description"), programLabel = byId("program-label");
   const fixed = byId("duration-fixed"), amount = byId("amount"), minutes = byId("minutes"), range = byId("duration-range");
+  const heatField = byId("temperature-field"), heatFixed = byId("temperature-fixed"), heatAmount = byId("temperature-amount");
+  const heat = byId("temperature");
+  const delayField = byId("delay-field"), delay = byId("delay"), delayNote = byId("delay-note");
   const blocked = byId("blocked");
 
-  let view = { language: "ru", programs: [], state: null, reachable: null };
-  let t = TEXT.ru, built = null, lost = false, busy = false, chosen = "", filledFor = null, shown = "", shownMode = "";
+  let view = { language: "ru", programs: [], state: null, reachable: null, hold_running: null };
+  let t = TEXT.ru, built = null, lost = false, busy = false, chosen = "", filledFor = null, laterFor = null;
+  let shown = "", shownMode = "";
 
   const set = (element, text) => {
     if (element.textContent !== text) element.textContent = text;
@@ -98,6 +115,18 @@
     return { text: "", hint: "", heat: "idle" };
   }
 
+  const sinceMidnight = () => Math.ceil((Date.now() - new Date().setHours(0, 0, 0, 0)) / 60000);
+
+  // The minute since midnight when the dish would be ready with the delay typed and a program of
+  // `duration` minutes: from MINUTES_A_DAY on it is tomorrow. Null without a delay, NaN when the
+  // field holds no number.
+  function readyMinute(duration) {
+    const later = delayField.hidden ? "" : delay.value.trim();
+    if (!later) return null;
+    if (!delay.checkValidity()) return NaN;
+    return sinceMidnight() + Number(later) + duration;
+  }
+
   function showValue(text) {
     if (text === shown) return;
     shown = text;
@@ -123,7 +152,10 @@
     set(byId("control-title"), t.control);
     set(programLabel, t.program);
     set(byId("duration-label"), t.duration);
+    set(byId("temperature-label"), t.temperature);
     set(byId("unit"), t.unit);
+    set(byId("delay-label"), t.delay);
+    set(byId("delay-unit"), t.unit);
     set(start, t.start);
     set(stop, t.stop);
     document.documentElement.lang = view.language;
@@ -147,33 +179,67 @@
     showValue(away || !state || !current.text ? "—" : current.text);
     set(hint, away || !state ? "" : current.hint);
 
+    const holding = cooking && !!view.hold_running;
+    const sousVide = view.programs.find((program) => program.id === "hold");
     const details = [];
     if (!away && state) {
       const busyCooker = cooking || state.keep_warm;
-      if (busyCooker && state.program_label) details.push(state.program_label);
-      if (cooking && state.stage_label) details.push(state.stage_label);
-      if (busyCooker && Number.isInteger(state.temperature)) details.push(`${state.temperature} ${t.degrees}`);
+      if (busyCooker && state.program_label) details.push(holding && sousVide ? sousVide.name : state.program_label);
+      // A hold has no stages of its own; the one the cooker reports belongs to its yoghurt program.
+      // A wait for a scheduled start has none either: the cooker repeats its first stage then.
+      if (cooking && state.mode !== "precook" && state.stage_label && !holding) details.push(state.stage_label);
+      if (holding && Number.isInteger(view.hold_running.temperature)) {
+        // The bottom sensor reads a few degrees above the water it keeps: the two are named apart.
+        details.push(`${t.target} ${view.hold_running.temperature} ${t.degrees}`);
+        if (Number.isInteger(state.temperature)) details.push(`${t.bottom} ${state.temperature} ${t.degrees}`);
+      } else if (busyCooker && Number.isInteger(state.temperature)) details.push(`${state.temperature} ${t.degrees}`);
+      if (state.mode === "precook" && state.ready_time) {
+        // The ready time the cooker was given, written as the dial writes times; a dish ready
+        // after midnight is tomorrow's, counted as for the note under the delay.
+        const [hour, minute] = state.ready_time.split(":").map(Number);
+        if (Number.isInteger(hour) && Number.isInteger(minute)) {
+          const tomorrow = sinceMidnight() + (state.delay ?? 0) + (state.duration ?? 0) >= MINUTES_A_DAY;
+          details.push(t.ready(clock(hour * 60 + minute), tomorrow));
+        }
+      }
       if (busyCooker && state.start_time) details.push(`${t.since} ${state.start_time}`);
     }
     set(facts, details.join(", "));
 
     // While the cooker is busy the list shows its program, otherwise what was chosen.
-    if (cooking && state.program) select.value = state.program;
+    if (cooking) select.value = holding ? "hold" : state.program;
     else if (chosen && view.programs.some((program) => program.id === chosen)) select.value = chosen;
     if (!view.programs.some((program) => program.id === select.value)) select.value = "";
     const program = view.programs.find((item) => item.id === select.value) || null;
+    const isHold = !!program && program.id === "hold";
     select.disabled = busy || away || !state || cooking;
     set(description, program ? program.description : "");
+
+    // The water temperature of a hold: the one the cooker keeps while it holds, otherwise one to choose.
+    const heatReported = holding ? view.hold_running.temperature : null;
+    heatField.hidden = !isHold;
+    heatFixed.hidden = !isHold || heatReported === null;
+    heatAmount.hidden = !isHold || heatReported !== null;
+    if (isHold) {
+      if (heatReported !== null) {
+        set(heatFixed, `${heatReported} ${t.degrees}`);
+      } else {
+        heat.min = program.temperature_min;
+        heat.max = program.temperature_max;
+        heat.disabled = busy || away || !state;
+      }
+    }
 
     // The duration the cooker reports while it cooks; otherwise the program's own, open to change where the program allows.
     const reported = cooking && Number.isInteger(state.duration) ? state.duration : null;
     const editable = !reported && !!program && program.minutes_min !== program.minutes_max;
     fixed.hidden = editable;
     amount.hidden = !editable;
-    range.hidden = !editable;
+    range.hidden = !editable || !program.duration_range;
     if (editable) {
-      if (filledFor !== program.id) {  // another program: its own duration
+      if (filledFor !== program.id) {  // another program: its own values
         minutes.value = program.minutes;
+        if (isHold) heat.value = 60;
         filledFor = program.id;
       }
       minutes.min = program.minutes_min;
@@ -181,11 +247,31 @@
       minutes.step = [15, 5].find((step) => (program.minutes - program.minutes_min) % step === 0
         && (program.minutes_max - program.minutes_min) % step === 0) || 1;
       minutes.disabled = busy || away || !state;
-      set(range, program.duration_range);
+      set(range, program.duration_range || "");
     } else {
       filledFor = null;
     }
     set(fixed, reported !== null ? length(reported) : program ? program.duration : "—");
+
+    // A later start, for the programs the cooker schedules; an empty field means now.
+    const schedulable = !!program && !!program.schedule && !cooking;
+    delayField.hidden = !schedulable;
+    if (schedulable) {
+      if (laterFor !== program.id) {  // another program: no delay is carried over
+        delay.value = "";
+        laterFor = program.id;
+      }
+      delay.disabled = busy || away || !state;
+      // The gateway computes the same minute and refuses a delay that does not fit in a day with the program.
+      const duration = editable ? Number(minutes.value) : program.minutes;
+      const ready = readyMinute(duration);
+      const note = !Number.isInteger(ready) ? "" : Number(delay.value) + duration >= MINUTES_A_DAY ? t.day
+        : t.ready(clock(ready % MINUTES_A_DAY), ready >= MINUTES_A_DAY);
+      set(delayNote, note);
+      delayNote.hidden = !note;
+    } else {
+      laterFor = null;
+    }
 
     stop.hidden = !(!away && state && (cooking || state.keep_warm));
     stop.disabled = busy;
@@ -229,6 +315,8 @@
     chosen = select.value;
     render();
   });
+  // The ready time under the delay follows what is typed, without waiting for the next poll.
+  for (const field of [minutes, delay]) field.addEventListener("input", render);
   start.addEventListener("click", () => {
     const program = view.programs.find((item) => item.id === select.value);
     if (!program || start.disabled) return;
@@ -238,9 +326,32 @@
       set(message, t.failure(t.failed.duration));
       return;
     }
+    if (program.id === "hold") {
+      const water = Number(heat.value);
+      if (!(heat.value.trim() && heat.checkValidity())) {
+        set(message, t.failure(t.failed.temperature));
+        return;
+      }
+      send({ action: "hold", temperature: water, minutes: wanted },
+        t.started(program.name, `${water} ${t.degrees}, ${length(wanted)}`));
+      return;
+    }
+    const later = delayField.hidden ? "" : delay.value.trim();
+    const duration = open ? wanted : program.minutes;
+    const ready = readyMinute(duration);
+    // No number, or a delay that does not fit in a day with the program.
+    const fits = Number.isInteger(ready) && Number(later) + duration < MINUTES_A_DAY;
+    if (later && !fits) {
+      set(message, t.failure(Number.isInteger(ready) ? t.failed.day : t.failed.delay));
+      return;
+    }
     send(
-      { action: "start", profile: program.id, ...(open ? { minutes: wanted } : {}) },
-      t.started(program.name, open && wanted !== program.minutes ? length(wanted) : ""),
+      {
+        action: "start", profile: program.id, ...(open ? { minutes: wanted } : {}),
+        ...(later ? { delay: Number(later) } : {}),
+      },
+      t.started(program.name, later ? t.later(length(Number(later)))
+        : open && wanted !== program.minutes ? length(wanted) : ""),
     );
   });
   stop.addEventListener("click", () => send({ action: "stop" }, t.stopped));

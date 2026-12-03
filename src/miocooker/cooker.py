@@ -3,6 +3,7 @@
 """chunmi.cooker commands over miIO and decoding of its status word."""
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from . import profiles
@@ -93,9 +94,29 @@ class CookerStatus:
     return f"{hour:02d}:{minute:02d}"
 
   @property
-  def cooking_delayed(self) -> int | None:
-    """Minutes until a scheduled start, if any."""
-    return self.precook if self.precook >= 0 else None
+  def ready_minute(self) -> int | None:
+    """The minute of the day the dish is to be ready while a start is scheduled, if any.
+
+    While the cooker waits for that start (`precook`) `t_precook` is the time
+    of day to be ready, not a countdown, and `t_func` the minute of the day
+    the schedule was set. Some cookers count a day more for tomorrow.
+    """
+    if self.mode != "precook" or not 0 <= self.precook < 2 * profiles.MINUTES_A_DAY:
+      return None
+    return self.precook % profiles.MINUTES_A_DAY
+
+  @property
+  def live_temperatures(self) -> tuple[int, int] | None:
+    """The bottom sensor and a second sensor, as reported while the cooker works.
+
+    `temp` carries times then; the two readings in °C are the last two bytes of
+    `custom`, the bottom one first, the same value `temp` shows while idle.
+    """
+    try:
+      raw = bytes.fromhex(self.custom)
+    except ValueError:
+      return None
+    return (raw[14], raw[15]) if len(raw) == 16 else None
 
   @property
   def hardware_version(self) -> int | None:
@@ -153,10 +174,12 @@ class Cooker:
       return ()
     return tuple(int(raw[i:i + 2], 16) for i in range(0, len(raw), 2))
 
-  async def start(self, program: str, minutes: int | None = None) -> str:
+  async def start(self, program: str, minutes: int | None = None, *, delay: int | None = None,
+                  now: datetime | None = None) -> str:
     """Start a built-in program id, with another duration if given, or a raw profile.
 
-    Returns the profile sent.
+    `delay` starts the program that many minutes from now instead. Returns the
+    profile sent, with its checksum computed afresh as the app does.
     """
     program = program.strip()
     if profiles.valid_profile_hex(program):
@@ -165,6 +188,15 @@ class Cooker:
       profile = profiles.profile_hex(self.group, program.lower())
       if minutes is not None:
         profile = profiles.with_duration(profile, minutes)
+    if delay is not None:
+      profile = profiles.with_delay(profile, delay, now or datetime.now())
+    profile = profiles.sealed(profile)
+    await self.client.send("set_start", [profile])
+    return profile
+
+  async def hold(self, target: int, minutes: int) -> str:
+    """Keep the bottom sensor near `target` °C for `minutes`; the cooker ends by itself."""
+    profile = profiles.hold_profile(self.group, target, minutes)
     await self.client.send("set_start", [profile])
     return profile
 

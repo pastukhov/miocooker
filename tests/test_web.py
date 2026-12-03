@@ -15,7 +15,7 @@ from miocooker import profiles
 from miocooker import service
 from miocooker import web as interface
 from miocooker.cooker import CookerStatus
-from conftest import RUNNING, StubCooker, make_bridge
+from conftest import HOLD_RUNNING, RUNNING, StubCooker, make_bridge
 
 GROUP = profiles.group_for_model(None)
 PROGRAMS = list(profiles.PROFILES[GROUP])
@@ -54,6 +54,10 @@ async def test_page_and_assets(panel):
   assert response.headers["X-Content-Type-Options"] == "nosniff"
   # The stylesheet reaches the coil by class: without it the winding paints as a black disc.
   assert 'class="winding"' in page
+  # The temperature of a hold has a field of its own, shown only for that choice.
+  assert 'id="temperature-field" hidden' in page and 'id="temperature" inputmode="numeric"' in page
+  # So has a later start, shown only for the programs the cooker schedules.
+  assert 'id="delay-field" hidden' in page and 'id="delay" inputmode="numeric"' in page
   assert ".coil .winding path" in await (await panel.client.get("/style.css")).text()
   for name, kind in (
     ("app.js", "text/javascript"), ("style.css", "text/css"),
@@ -71,17 +75,28 @@ async def test_state(panel):
   view = await (await panel.client.get("/api/state")).json()
   assert (view["name"], view["language"], view["model"]) == ("Мультиварка", "ru", None)
   assert (view["reachable"], view["state"]) == (None, None)
-  assert [program["id"] for program in view["programs"]] == PROGRAMS
+  assert [program["id"] for program in view["programs"]] == PROGRAMS + ["hold"]
+  # The constant-temperature hold is the last choice, with what it takes.
+  assert view["programs"][-1] == {
+    "id": "hold", "name": "Су-вид", "description": "Держит воду при заданной температуре заданное время",
+    "minutes": 60, "temperature_min": 27, "temperature_max": 82, "minutes_min": 1, "minutes_max": 720,
+  }
+  assert view["hold_running"] is None
   # The times come from the profile header; a fixed program offers no range.
   assert view["programs"][1] == {
     "id": "kuaizhu", "name": "Рис (быстрый)", "description": "40 минут, быстрый рецепт",
     "minutes": 40, "minutes_min": 0, "minutes_max": 0, "duration": "40 минут", "duration_range": None,
+    "schedule": True,
   }
   assert view["programs"][2] == {
     "id": "zhuzhou", "name": "Каша", "description": "Каша на медленном огне, 40 минут – 4 часа",
     "minutes": 90, "minutes_min": 40, "minutes_max": 240, "duration": "1 час 30 минут",
-    "duration_range": "от 40 минут до 4 часов",
+    "duration_range": "от 40 минут до 4 часов", "schedule": True,
   }
+  # Rice, porridge, reheating and cooking may be started later; cake, yoghurt and keeping warm may not, nor a hold.
+  assert [program["id"] for program in view["programs"] if program.get("schedule")] == [
+    "jingzhu", "kuaizhu", "zhuzhou", "refan", "cooking", "sweet_rice",
+  ]
 
   # The state of the last poll appears without asking the cooker again.
   panel.cooker.value = CookerStatus.from_values(RUNNING)
@@ -92,9 +107,25 @@ async def test_state(panel):
   assert (view["reachable"], view["state"]) == (True, published)
   assert view["state"]["remaining"] == 39 and view["state"]["stage_label"] == "Клейстеризация"
   assert ("status",) not in panel.cooker.calls[1:]
+  # A hold the bridge started is named while the cooker runs it.
+  panel.bridge._hold = {"temperature": 57, "minutes": 90}
+  panel.cooker.value = CookerStatus.from_values(HOLD_RUNNING)
+  published = await panel.bridge._publish_state(panel.broker, panel.cooker.value)
+  view = await (await panel.client.get("/api/state")).json()
+  assert (view["hold_running"], view["state"]["target"], view["state"]["temperature"]) == (
+    {"temperature": 57, "minutes": 90}, 57, 60,
+  )
   # Nothing secret travels to the browser.
   body = await response.text()
   assert panel.bridge.config.cooker_token not in body
+
+
+async def test_no_hold_for_pressure_models(panel):
+  # Their yoghurt packet is laid out another way, so the choice is not offered at all.
+  panel.cooker.model = "chunmi.cooker.press1"
+  view = await (await panel.client.get("/api/state")).json()
+  assert "hold" not in [program["id"] for program in view["programs"]]
+  assert "quick_rice" in [program["id"] for program in view["programs"]]
 
 
 async def test_english_labels():
@@ -107,6 +138,8 @@ async def test_english_labels():
     assert view["programs"][1]["name"] == "Kuaizhu"
     assert view["programs"][5]["duration_range"] == "6–12 hours"
     assert view["programs"][2]["duration"] == "1 hour 30 minutes"
+    assert view["programs"][-1]["name"] == "Sous-vide"
+    assert view["programs"][-1]["description"] == "Keeps the water at a set temperature for a set time"
   finally:
     await client.close()
 
@@ -157,14 +190,42 @@ async def test_commands_reach_the_cooker_and_mqtt(panel):
   assert response.content_type == "application/json"
   body = await response.json()
   assert body["status"] == "ok" and body["state"]["mode"] == "autokeepwarm"
-  # The state read after the command also fetches the temperature curve while the cooker is busy.
-  assert [call[0] for call in panel.cooker.calls] == ["start", "status", "history"]
+  # The temperature travels in the status read after the command; the curve is not asked for.
+  assert [call[0] for call in panel.cooker.calls] == ["start", "status"]
   # The result is the same document MQTT scripts receive.
   result = panel.broker.to(panel.bridge.topics.result)[0]
   assert result["action"] == "start" and result["ok"] is True and result["state"] == body["state"]
   response = await panel.client.post("/api/command", json={"action": "stop"}, headers=panel.headers)
   assert (await response.json())["status"] == "ok"
-  assert [call[0] for call in panel.cooker.calls] == ["start", "status", "history", "stop", "status", "history"]
+  assert [call[0] for call in panel.cooker.calls] == ["start", "status", "stop", "status"]
+
+
+async def test_a_hold_from_the_page(panel):
+  url, headers = "/api/command", panel.headers
+  response = await panel.client.post(url, json={"action": "hold", "temperature": 60, "minutes": 90}, headers=headers)
+  assert (response.status, (await response.json())["status"]) == (200, "ok")
+  # The bridge holds the sensor above the water.
+  assert panel.cooker.calls[0] == ("hold", 63, 90)
+  assert panel.bridge.hold == {"temperature": 60, "minutes": 90}
+  view = await (await panel.client.get("/api/state")).json()
+  assert view["hold_running"] == {"temperature": 60, "minutes": 90}
+  panel.cooker.calls.clear()
+  low, high = profiles.HOLD_TARGETS
+  for command in (
+    {"action": "hold"},
+    {"action": "hold", "temperature": 60},
+    {"action": "hold", "temperature": 60, "minutes": 90, "profile": "kuaizhu"},
+    {"action": "hold", "temperature": "60", "minutes": 90},
+    {"action": "hold", "temperature": 60.0, "minutes": 90},
+    {"action": "hold", "temperature": True, "minutes": 90},
+    {"action": "hold", "temperature": low - 4, "minutes": 90},  # the sensor would stay below 30
+    {"action": "hold", "temperature": high - 2, "minutes": 90},  # and here above 85
+    {"action": "hold", "temperature": 60, "minutes": 0},
+    {"action": "hold", "temperature": 60, "minutes": 721},
+  ):
+    response = await panel.client.post(url, json=command, headers=headers)
+    assert (response.status, await response.json()) == (400, {"status": "invalid_command"}), command
+  assert panel.cooker.calls == []
 
 
 async def test_another_duration_within_the_program(panel):
@@ -182,6 +243,29 @@ async def test_another_duration_within_the_program(panel):
     {"action": "start", "profile": "zhuzhou", "minutes": 120.0},
     {"action": "start", "profile": "zhuzhou", "minutes": True},
     {"action": "stop", "minutes": 120},
+  ):
+    response = await panel.client.post(url, json=command, headers=headers)
+    assert (response.status, await response.json()) == (400, {"status": "invalid_command"}), command
+  assert panel.cooker.calls == []
+
+
+async def test_a_later_start_from_the_page(panel):
+  url, headers = "/api/command", panel.headers
+  response = await panel.client.post(url, json={"action": "start", "profile": "kuaizhu", "delay": 120}, headers=headers)
+  body = await response.json()
+  assert (response.status, body["status"]) == (200, "ok")
+  # The page gets the cooker waiting for the start and the time the dish is ready, counted from the stub's noon.
+  assert (body["state"]["mode"], body["state"]["ready_time"]) == ("precook", "14:40")
+  assert panel.cooker.calls[0] == ("start", profiles.profile_hex(GROUP, "kuaizhu"), None, 120)
+  panel.cooker.calls.clear()
+  # Only a program the cooker schedules takes a later start, as a whole number of minutes.
+  for command in (
+    {"action": "start", "profile": "cake", "delay": 120},
+    {"action": "start", "profile": "kuaizhu", "delay": "120"},
+    {"action": "start", "profile": "kuaizhu", "delay": 120.0},
+    {"action": "start", "profile": "kuaizhu", "delay": True},
+    {"action": "start", "profile": "kuaizhu", "delay": 0},
+    {"action": "stop", "delay": 120},
   ):
     response = await panel.client.post(url, json=command, headers=headers)
     assert (response.status, await response.json()) == (400, {"status": "invalid_command"}), command
@@ -210,6 +294,7 @@ async def test_only_built_in_programs_start(panel):
     {"action": "start"},
     {"action": "start", "profile": "no-such-program"},
     {"action": "start", "profile": foreign},
+    {"action": "start", "profile": "hold"},  # the hold is its own action with its parameters
     {"action": "start", "profile": "a" * 228},
     {"action": "start", "profile_hex": "b" * 228},
     {"action": "start", "profile": "kuaizhu", "request_id": "x"},
@@ -239,9 +324,9 @@ async def test_failures_are_named(panel):
 
 async def test_commands_take_turns():
   class Slow(StubCooker):
-    async def start(self, program, minutes=None):
+    async def start(self, program, minutes=None, *, delay=None):
       await asyncio.sleep(0.05)
-      self.calls.append(("start", program, minutes))
+      self.calls.append(("start", program, minutes, delay))
       return program
 
   bridge, cooker, broker = make_bridge(web_port=free_port())
@@ -273,7 +358,7 @@ async def test_a_command_outlives_the_request_but_not_the_bridge(monkeypatch):
   class Stuck(StubCooker):
     ended = False
 
-    async def start(self, program, minutes=None):
+    async def start(self, program, minutes=None, *, delay=None):
       try:
         await asyncio.sleep(30)
       finally:

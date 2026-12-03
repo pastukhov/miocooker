@@ -4,6 +4,7 @@
 
 import asyncio
 import socket
+from datetime import datetime
 from functools import partial
 from types import SimpleNamespace
 
@@ -32,6 +33,15 @@ WAITING = ["waiting", "0001", "null", "22", "60", "-1", "60", "1407", "05060f",
            "00030017", "0100", "13281323ffff011effff010000001617"]
 RUNNING = ["running", "0001", "03000000ff", "031e0b23", "39", "-1", "60", "0607", "05040f",
            "00030017", "0100", "ffffffffffff011effff010003055332"]
+# From the same cooker while holding water for 90 minutes: the last two bytes of
+# `custom` are two sensor readings, the bottom one first (60 °C here).
+HOLD_RUNNING = ["running", "0101", "020c0000ff", "0c03123b", "89", "-1", "90", "0007", "050415",
+                "0003001a", "0104", "ffffffffffff011effff013002013c32"]
+# From the same cooker on 2026-12-03 at 22:29:45, waiting for a start due at 22:32: a program of
+# 30 minutes sent to be ready at 23:02. `t_func` is then the minute of the day the schedule was
+# set and `t_precook` the minute of the day the dish is to be ready; `temp` is the cold pot.
+SCHEDULED = ["precook", "0103", "00010000ff", "48", "1350", "1382", "30", "0007", "050415",
+             "00030017", "0100", "ffffffffffff011effff001e0000302c"]
 
 
 def hello_reply(device_id: bytes, ts: int) -> bytes:
@@ -218,6 +228,7 @@ class StubCooker:
     self.fail = False
     self.info_available = False
     self.model = None
+    self.clock = datetime(2026, 12, 3, 12, 0)  # noon, so that a test does not depend on the hour it runs at
 
   async def info(self, *, timeout=None):
     self.calls.append(("info", timeout))
@@ -237,13 +248,36 @@ class StubCooker:
     self.calls.append(("history",))
     return (61, 62)
 
-  async def start(self, program, minutes=None):
+  async def start(self, program, minutes=None, *, delay=None, now=None):
     if not profiles.valid_profile_hex(program):
       program = profiles.profile_hex(profiles.DEFAULT_GROUP, program)
-    self.calls.append(("start", program, minutes))
+    self.calls.append(("start", program, minutes, delay) if delay is not None else ("start", program, minutes))
+    if delay is not None:
+      moment = now or self.clock
+      program = profiles.with_delay(program, delay, moment)
+      if not self.fail:
+        self.value = self.waiting_for(program, moment)
     if self.fail:
       raise MiioError("192.0.2.10 did not answer set_start")
-    return program
+    return profiles.sealed(program)
+
+  @staticmethod
+  def waiting_for(profile: str, now: datetime) -> CookerStatus:
+    """What the cooker reports while it waits for the start scheduled in `profile`."""
+    hour, minute = profiles.ready_time(profile)
+    duration = profiles.profile_times(profile).minutes
+    set_at = now.hour * 60 + now.minute + (now.second > 0)
+    return CookerStatus.from_values([
+      "precook", profile[:4], "00010000ff", "22", str(set_at), str(hour * 60 + minute), str(duration), "0007",
+      "050415", "00030017", "0104", f"ffffffffffff011effff{duration:04x}0000302c",
+    ])
+
+  async def hold(self, target, minutes):
+    profile = profiles.hold_profile(profiles.DEFAULT_GROUP, target, minutes)  # checks the range, as the client does
+    self.calls.append(("hold", target, minutes))
+    if self.fail:
+      raise MiioError("192.0.2.10 did not answer set_start")
+    return profile
 
   async def stop(self):
     self.calls.append(("stop",))

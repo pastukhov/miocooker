@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """The Xiaomi cloud client and the QR sign-in against the fake services."""
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -246,14 +247,53 @@ async def test_qr_sign_in(fake_xiaomi, session, tmp_path):
 async def test_qr_sign_in_expired_or_unavailable(fake_xiaomi, session, tmp_path):
   credentials, image = tmp_path / "login.json", tmp_path / "login-qr.png"
   fake_xiaomi.scan = None
-  with pytest.raises(AuthenticationError, match="failed or expired"):
-    await qr.login(session, credentials, image, announce=lambda message: None, **qr_options(fake_xiaomi))
+  with pytest.raises(AuthenticationError, match="not confirmed"):
+    # No time for a second code: the one that expired is the whole attempt.
+    await qr.login(session, credentials, image, announce=lambda message: None, wait=0, **qr_options(fake_xiaomi))
   assert not image.exists() and not credentials.exists()
+  assert [entry[1] for entry in fake_xiaomi.requests] == ["/longPolling/loginUrl"]
   fake_xiaomi.qr = False
   with pytest.raises(AuthenticationError, match="HTTP 500"):
     await qr.login(session, credentials, image, announce=lambda message: None, **qr_options(fake_xiaomi))
   with pytest.raises(ValueError, match="different files"):
     await qr.login(session, image, image, announce=lambda message: None, **qr_options(fake_xiaomi))
+
+
+async def test_expired_qr_code_is_replaced_until_scanned(fake_xiaomi, session, tmp_path):
+  credentials, image = tmp_path / "login.json", tmp_path / "login-qr.png"
+  fake_xiaomi.scans = [None, None]  # the first two codes end unscanned, as after about a hundred seconds
+  announced, images = [], []
+
+  async def on_poll():
+    images.append(image.read_bytes())
+
+  fake_xiaomi.on_poll = on_poll
+  saved = await qr.login(session, credentials, image, announce=announced.append, **qr_options(fake_xiaomi))
+  assert saved == {"userId": USER_ID, "passToken": PASS_TOKEN}
+  assert json.loads(credentials.read_text()) == saved
+  # Three codes were asked for, each one in place while its poll waited.
+  assert [entry[1] for entry in fake_xiaomi.requests] == ["/longPolling/loginUrl"] * 3
+  assert images == [PNG, PNG, PNG] and not image.exists()
+  expired = f"The QR code has expired; open {image.resolve()} again for a new one."
+  assert announced == [f"Open {image.resolve()} and scan the QR code in Xiaomi Home.", expired, expired]
+
+
+async def test_qr_sign_in_gives_up_after_the_wait(fake_xiaomi, session, tmp_path):
+  credentials, image = tmp_path / "login.json", tmp_path / "login-qr.png"
+  fake_xiaomi.scan = None  # nobody scans
+
+  async def on_poll():
+    await asyncio.sleep(0.05)  # a code lasts a moment
+
+  fake_xiaomi.on_poll = on_poll
+  announced = []
+  with pytest.raises(AuthenticationError, match="not confirmed"):
+    await qr.login(session, credentials, image, announce=announced.append, wait=0.5, **qr_options(fake_xiaomi))
+  codes = [entry for entry in fake_xiaomi.requests if entry[1] == "/longPolling/loginUrl"]
+  assert 3 <= len(codes) <= 12
+  assert announced[0].startswith("Open ") and len(announced) == len(codes)
+  assert all("has expired" in line for line in announced[1:])
+  assert not image.exists() and not credentials.exists()
 
 
 async def test_qr_service_may_not_send_the_client_elsewhere(fake_xiaomi, session, tmp_path):

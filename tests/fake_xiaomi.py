@@ -75,6 +75,7 @@ class FakeXiaomi:
     self.users = {USER_ID: PASS_TOKEN}
     self.qr = True            # False: the QR service is down
     self.scan = {"code": 0, "userId": USER_ID, "passToken": PASS_TOKEN}
+    self.scans = []           # answers of the first long polls, one per poll, before `scan`
     self.qr_links = None      # replaces the qr and lp links of the QR service
     self.location = None      # replaces the redirect that follows the login
     self.paged = False        # the plain device list returns nothing
@@ -126,7 +127,8 @@ class FakeXiaomi:
   async def long_poll(self, request):
     if self.on_poll is not None:
       await self.on_poll()
-    return self._json(self.scan or {"code": 70016, "desc": "login failed"})
+    answer = self.scans.pop(0) if self.scans else self.scan
+    return self._json(answer or {"code": 70016, "desc": "login failed"})
 
   async def service_login(self, request):
     self.logins.append(dict(request.cookies))

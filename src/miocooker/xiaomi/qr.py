@@ -6,6 +6,7 @@ Ported from xiaomiqtt (MIT; the permission notice is reproduced in NOTICE).
 """
 
 import json
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -17,6 +18,10 @@ from .files import atomic_write
 ACCOUNT = "https://account.xiaomi.com"
 QR_HOST = "account.xiaomi.com"
 MAX_BODY = 256 * 1024
+QR_WAIT = 300  # seconds to keep offering codes; one code lives about a hundred
+PARAMS = {
+  "sid": "xiaomiio", "_qrsize": 300, "callback": "https://sts.api.io.mi.com/sts", "_json": "true",
+}
 
 
 def announce(message: str) -> None:
@@ -58,35 +63,47 @@ async def body(session: aiohttp.ClientSession, url: str, timeout: int, *, params
 
 async def login(session: aiohttp.ClientSession, credentials: Path, qr_image: Path, *,
                 account: str = ACCOUNT, hosts: frozenset[str] = frozenset(),
-                scheme: str = "https", announce=announce) -> dict[str, str]:
+                scheme: str = "https", announce=announce, wait: float = QR_WAIT) -> dict[str, str]:
   """Run the QR sign-in, save userId and passToken, and return the saved pair.
 
-  The QR image is deleted once the sign-in is confirmed or has expired.
-  `account`, `hosts` and `scheme` exist for tests that serve the flow locally.
+  A code lives about a hundred seconds, less than the account service promises,
+  so a poll that ends without a sign-in is followed by a new code written over
+  `qr_image`, until `wait` seconds have passed. The image is deleted once the
+  sign-in is confirmed or the time is up. `account`, `hosts` and `scheme`
+  exist for tests that serve the flow locally.
   """
   if qr_image.resolve() == credentials.resolve():
     raise ValueError("QR image and credentials must be different files")
+  saved, shown = None, False
+  deadline = time.monotonic() + max(wait, 0)
   try:
-    initial = await body(session, f"{account}/longPolling/loginUrl", 12, params={
-      "sid": "xiaomiio", "_qrsize": 300, "callback": "https://sts.api.io.mi.com/sts", "_json": "true",
-    })
-    result = json.loads(initial.removeprefix(b"&&&START&&&"))
-    qr_url = check_url(result["qr"], scheme, hosts)
-    polling_url = check_url(result["lp"], scheme, hosts)
-    png = await body(session, qr_url, 12)
-    if not png.startswith(b"\x89PNG\r\n\x1a\n"):
-      raise AuthenticationError("Xiaomi QR service did not return a PNG")
-    atomic_write(qr_image, png)
-    announce(f"Open {qr_image.resolve()} and scan the QR code in Xiaomi Home.")
-    try:
-      response = await body(session, polling_url, 310)
-      signed = json.loads(response.removeprefix(b"&&&START&&&"))
-      saved = {"userId": signed["userId"], "passToken": signed["passToken"]}
-      if not all(isinstance(value, str) and value for value in saved.values()):
+    while saved is None:
+      initial = await body(session, f"{account}/longPolling/loginUrl", 12, params=PARAMS)
+      result = json.loads(initial.removeprefix(b"&&&START&&&"))
+      qr_url = check_url(result["qr"], scheme, hosts)
+      polling_url = check_url(result["lp"], scheme, hosts)
+      png = await body(session, qr_url, 12)
+      if not png.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise AuthenticationError("Xiaomi QR service did not return a PNG")
+      atomic_write(qr_image, png)
+      if shown:
+        announce(f"The QR code has expired; open {qr_image.resolve()} again for a new one.")
+      else:
+        announce(f"Open {qr_image.resolve()} and scan the QR code in Xiaomi Home.")
+        shown = True
+      try:
+        response = await body(session, polling_url, 310)
+        signed = json.loads(response.removeprefix(b"&&&START&&&"))
+        saved = {"userId": signed["userId"], "passToken": signed["passToken"]}
+      except (aiohttp.ClientError, TimeoutError, ValueError, TypeError, KeyError):
+        pass  # the poll ended without a sign-in: the code is gone
+      if saved is not None and not all(isinstance(value, str) and value for value in saved.values()):
+        saved = None
+      if saved is None and time.monotonic() >= deadline:
         raise AuthenticationError("Xiaomi QR sign-in was not confirmed")
-      atomic_write(credentials, json.dumps(saved, separators=(",", ":")).encode())
-    finally:
-      qr_image.unlink(missing_ok=True)
+    atomic_write(credentials, json.dumps(saved, separators=(",", ":")).encode())
   except (aiohttp.ClientError, TimeoutError, ValueError, TypeError, KeyError):
     raise AuthenticationError("Xiaomi QR sign-in failed or expired") from None
+  finally:
+    qr_image.unlink(missing_ok=True)
   return saved

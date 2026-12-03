@@ -40,6 +40,14 @@
           </span>
           <p id="description" class="field-note"></p>
         </div>
+        <div class="field" id="temperature-field" hidden>
+          <p class="field-label" id="temperature-label">Температура</p>
+          <p id="temperature-fixed" class="field-value" aria-labelledby="temperature-label" hidden></p>
+          <span class="amount" id="temperature-amount" hidden>
+            <input type="number" id="temperature" inputmode="numeric" aria-labelledby="temperature-label">
+            <span class="unit" id="degrees">°C</span>
+          </span>
+        </div>
         <div class="field">
           <p class="field-label" id="duration-label">Длительность</p>
           <p id="duration-fixed" class="field-value" aria-labelledby="duration-label" hidden></p>
@@ -48,6 +56,14 @@
             <span class="unit" id="unit">мин</span>
           </span>
           <p id="duration-range" class="field-note" hidden></p>
+        </div>
+        <div class="field" id="delay-field" hidden>
+          <p class="field-label" id="delay-label">Начать через</p>
+          <span class="amount">
+            <input type="number" id="delay" inputmode="numeric" min="1" aria-labelledby="delay-label">
+            <span class="unit" id="delay-unit">мин</span>
+          </span>
+          <p id="delay-note" class="field-note" hidden></p>
         </div>
       </div>
       <p id="blocked" class="blocked" hidden></p>

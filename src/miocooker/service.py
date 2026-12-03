@@ -8,13 +8,13 @@ import logging
 from datetime import datetime
 from time import monotonic
 
-from . import profiles
+from . import labels, profiles
 from .config import Config, Topics
 from .cooker import Cooker, CookerStatus
 from .home_assistant import discovery
 from .mqtt import Broker, PublishError
 from .protocol import MiioError, arp_mac, normalize_mac
-from .state import changed, state_payload
+from .state import changed, current_temperature, state_payload
 from .web import serve
 
 LOG = logging.getLogger(__name__)
@@ -39,6 +39,7 @@ class Bridge:
     self._info_tried = 0.0
     self._device_id = ""
     self._discovery = None
+    self._hold = None
 
   @property
   def state(self) -> dict | None:
@@ -50,14 +51,20 @@ class Bridge:
     """None until the cooker was asked the first time."""
     return self._reachable
 
+  @property
+  def hold(self) -> dict | None:
+    """The constant-temperature hold started here, while the cooker runs it."""
+    return self._hold
+
   async def _publish_state(self, broker: Broker, status: CookerStatus) -> dict:
-    temperature = None
-    if status.temperature is None:
-      # While the cooker is busy `temp` carries times, so read the curve instead.
-      history = await self.cooker.temperature_history()
-      temperature = history[-1] if history else None
+    if self._hold is not None and (
+      status.mode not in labels.ACTIVE_MODES or status.menu != profiles.PROGRAMS[profiles.HOLD_PROGRAM].menu
+    ):
+      self._hold = None  # the cooker ended the hold by itself, or another program runs
     payload = state_payload(
-      status, temperature=temperature, language=self.config.language, now=datetime.now().astimezone(),
+      status, temperature=await current_temperature(self.cooker, status),
+      target=self._hold["temperature"] if self._hold else None,
+      language=self.config.language, now=datetime.now().astimezone(),
     )
     self._latest = payload
     if changed(self._previous, payload):
@@ -203,6 +210,7 @@ class Bridge:
 
   async def _execute(self, broker: Broker, payload: bytes) -> dict:
     result = {"request_id": None, "action": None, "ok": False, "error": None, "state": None}
+    started_hold = None
     try:
       try:
         command = json.loads(payload)
@@ -221,11 +229,26 @@ class Bridge:
         minutes = command.get("minutes")
         if minutes is not None and (not isinstance(minutes, int) or isinstance(minutes, bool)):
           raise ValueError("'minutes' must be a whole number of minutes")
-        sent = await self.cooker.start(profile, minutes)
+        delay = command.get("delay")
+        if delay is not None and (not isinstance(delay, int) or isinstance(delay, bool)):
+          raise ValueError("'delay' must be a whole number of minutes")
+        sent = await self.cooker.start(profile, minutes, delay=delay)
+        self._hold = None  # the cooker was given another program; a refused start leaves a hold as it is
         result["profile"] = sent
         result["program"] = profile.lower() if profile.lower() in profiles.PROGRAMS else None
         if minutes is not None:
           result["minutes"] = minutes
+        if delay is not None:
+          result["delay"] = delay
+      elif action == "hold":
+        target, minutes = command.get("temperature"), command.get("minutes")
+        if type(target) is not int or type(minutes) is not int:
+          raise ValueError("hold needs a whole-number 'temperature' in °C and 'minutes'")
+        # The water is what is asked for; the sensor reads a little above it.
+        sensor = target + self.config.sensor_offset
+        result["profile"] = await self.cooker.hold(sensor, minutes)
+        result.update(temperature=target, minutes=minutes, sensor_target=sensor)
+        started_hold = {"temperature": target, "minutes": minutes}
       elif action == "stop":
         await self.cooker.stop()
       elif action == "status":
@@ -240,6 +263,9 @@ class Bridge:
       else:
         raise ValueError(f"Unknown action {action!r}")
       result["state"] = await self._refresh(broker)
+      if started_hold is not None:
+        # After the refresh: a cooker that has not switched over yet would read as idle.
+        self._hold = started_hold
       result["ok"] = True
     except (MiioError, OSError, ValueError) as error:
       result["error"] = str(error)

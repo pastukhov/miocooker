@@ -34,6 +34,7 @@ def test_defaults(tmp_path):
   assert (config.mqtt_host, config.mqtt_port, config.mqtt_tls) == ("192.0.2.2", 1883, False)
   assert (config.prefix, config.discovery_prefix) == ("", "homeassistant")
   assert (config.home_assistant, config.allow_raw) == (True, False)
+  assert config.sensor_offset == 3
   assert (config.poll_interval, config.idle_poll_interval, config.request_timeout, config.retries) == (
     10.0, 30.0, 5.0, 2,
   )
@@ -58,6 +59,7 @@ ip = "192.0.2.10"
 token = "{TOKEN.upper()}"
 model = "chunmi.cooker.normal2"
 mac = "40:31:3C:12:34:56"
+sensor_offset = 0
 [mqtt]
 host = "mqtt.example"
 port = 8884
@@ -67,7 +69,7 @@ discovery_prefix = "ha"
 home_assistant = false
 """))
   assert config.cooker_token == TOKEN
-  assert (config.cooker_model, config.cooker_mac) == ("chunmi.cooker.normal2", "40313c123456")
+  assert (config.cooker_model, config.cooker_mac, config.sensor_offset) == ("chunmi.cooker.normal2", "40313c123456", 0)
   assert (config.poll_interval, config.idle_poll_interval, config.request_timeout, config.retries) == (
     5, 60, 8, 0,
   )
@@ -105,6 +107,8 @@ def test_environment_overrides(tmp_path, monkeypatch):
   ('ip = "192.0.2.10"', 'ip = "127.0.0.1"'),
   ('ip = "192.0.2.10"', 'ip = "192.0.2.10"\nmodel = "chunmi.cooker.eh1"'),
   ('ip = "192.0.2.10"', 'ip = "192.0.2.10"\nmac = "40:31:3C"'),
+  ('ip = "192.0.2.10"', 'ip = "192.0.2.10"\nsensor_offset = 99'),
+  ('ip = "192.0.2.10"', 'ip = "192.0.2.10"\nsensor_offset = "3"'),
   ('name = "Мультиварка"', 'name = "line\\nbreak"'),
   ('name = "Мультиварка"', 'name = "x"\nlanguage = "de"'),
   ('name = "Мультиварка"', 'name = "x"\npoll_interval = 1'),

@@ -63,10 +63,20 @@ def test_buttons_send_commands():
   assert start["retain"] is False
   assert json.loads(components["stop"]["payload_press"]) == {"action": "stop"}
   assert set(components) >= {
-    "mode", "program", "stage", "temperature", "remaining", "keep_warm_minutes", "duration",
+    "mode", "program", "stage", "temperature", "target", "remaining", "keep_warm_minutes", "duration",
     "started_at", "cooking", "keep_warm", "stop",
   } | {f"start_{program}" for program in profiles.PROFILES["MODEL_NORMAL_GROUP1"]}
   assert "start_quick_rice" not in components
+
+
+def test_target_sensor_names_the_hold():
+  _, payload = build("en")
+  target = payload["components"]["target"]
+  assert target["name"] == "Target"
+  assert (target["value_template"], target["device_class"], target["unit_of_measurement"]) == (
+    "{{ value_json.target }}", "temperature", "°C",
+  )
+  assert build("ru")[1]["components"]["target"]["name"] == "Цель"
 
 
 def test_pressure_group_offers_quick_rice_and_english_names():

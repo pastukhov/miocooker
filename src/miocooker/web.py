@@ -21,7 +21,7 @@ LOG = logging.getLogger(__name__)
 
 COMMAND_WAIT = 60.0
 MAX_COMMAND_BYTES = 2048
-ACTIONS = ("start", "stop")
+ACTIONS = ("start", "stop", "hold")
 RUNNING = web.AppKey("running", set)
 HEADERS = {
   "Cache-Control": "no-store",
@@ -39,10 +39,16 @@ def compact(value, **options) -> str:
 
 
 def view(bridge, config) -> dict:
-  """Everything the page needs: identity, reachability, state and the programs."""
+  """Everything the page needs: identity, reachability, state and the programs.
+
+  The constant-temperature hold comes after the built-in programs as one more
+  choice, with its own limits.
+  """
   language = "ru" if config.language == "ru" else "en"
   russian = language == "ru"
-  offered = profiles.PROFILES[profiles.group_for_model(bridge.cooker.model)]
+  group = profiles.group_for_model(bridge.cooker.model)
+  offered = profiles.PROFILES[group]
+  low, high = profiles.HOLD_TARGETS
 
   def describe(program: str, profile: str) -> dict:
     known, times = profiles.PROGRAMS[program], profiles.profile_times(profile)
@@ -55,12 +61,26 @@ def view(bridge, config) -> dict:
       "duration_range": (
         labels.duration_text(times.minutes_min, times.minutes_max, language) if times.settable else None
       ),
+      "schedule": profiles.can_schedule(profile),  # whether the page offers a later start
     }
 
+  sous_vide = {
+    "id": profiles.HOLD.id,
+    "name": profiles.HOLD.name_ru if russian else profiles.HOLD.name,
+    "description": profiles.HOLD.description_ru if russian else profiles.HOLD.description,
+    "minutes": 60,
+    "temperature_min": low - config.sensor_offset, "temperature_max": high - config.sensor_offset,
+    "minutes_min": profiles.HOLD_MINUTES[0], "minutes_max": profiles.HOLD_MINUTES[1],
+  }
+  # The pressure models keep another layout and offer no hold.
+  choices = [describe(program, profile) for program, profile in offered.items()]
+  if profiles.holds(group):
+    choices.append(sous_vide)
   return {
     "name": config.name, "language": config.language, "model": bridge.cooker.model,
     "reachable": bridge.reachable, "state": bridge.state,
-    "programs": [describe(program, profile) for program, profile in offered.items()],
+    "programs": choices,
+    "hold_running": bridge.hold,
   }
 
 
@@ -137,13 +157,28 @@ def create_app(bridge, broker, config) -> web.Application:
       if action == "start":
         # Only built-in programs start from the page; raw profiles stay with MQTT and the CLI.
         known = profiles.PROFILES[profiles.group_for_model(bridge.cooker.model)]
-        if set(values) - {"action", "profile", "minutes"} or values.get("profile") not in known:
+        if set(values) - {"action", "profile", "minutes", "delay"} or values.get("profile") not in known:
           raise ValueError
         if "minutes" in values:
           # Another duration only within what the program allows; the bridge checks again.
           minutes, times = values["minutes"], profiles.profile_times(known[values["profile"]])
           if type(minutes) is not int or not times.settable or not times.minutes_min <= minutes <= times.minutes_max:
             raise ValueError
+        if "delay" in values:
+          # A later start only for a program that takes one; the bridge checks the time again.
+          delay = values["delay"]
+          if type(delay) is not int or delay < 1 or not profiles.can_schedule(known[values["profile"]]):
+            raise ValueError
+      elif action == "hold":
+        # A water temperature and a time; the bridge checks both again for the sensor.
+        if set(values) - {"action", "temperature", "minutes"}:
+          raise ValueError
+        target, minutes = values.get("temperature"), values.get("minutes")
+        low, high = profiles.HOLD_TARGETS
+        if (type(target) is not int or not low - config.sensor_offset <= target <= high - config.sensor_offset
+            or type(minutes) is not int
+            or not profiles.HOLD_MINUTES[0] <= minutes <= profiles.HOLD_MINUTES[1]):
+          raise ValueError
       elif set(values) != {"action"}:
         raise ValueError
     except (ValueError, RecursionError):

@@ -62,6 +62,16 @@ decompiled JavaScript by syssi in https://github.com/syssi/xiaomi_cooker/issues/
 and is quoted here as a source of protocol facts only; none of its code is part
 of this package.
 
+The delayed start of src/miocooker/profiles.py (with_delay) writes the time of
+day the dish is to be ready into bytes 9 and 10 of the header, with the top bit
+of byte 9 as its switch, the way the same plugin does it. That was read in the
+plugin's CMCookProfile class and in the legacy plugin package com.chunmi.kcooker
+(com.chunmi.kcooker.db.CookProfile), both proprietary software of Xiaomi and
+used here as a source of protocol facts only; none of their code is part of
+this package. How the cooker reports a scheduled wait (mode precook, with
+`t_precook` the time of day to be ready, a time that has passed meaning the
+next day) was read there as well, and confirmed on the device (see below).
+
 src/miocooker/data/profiles.json holds the factory cooking menus of
 chunmi.cooker.press1, press2 and normal1-normal5 devices as hex profiles.
 The strings are data produced by the Xiaomi Mi Home rice cooker plugins and
@@ -69,8 +79,22 @@ understood by the cooker firmware. They were collected from that app by the
 python-miio project and are redistributed here for interoperability.
 
 Verified on hardware: chunmi.cooker.normal2, Wi-Fi firmware 2.1.3, MCU
-version 0003001a, on 2026-12-03. Only read-only commands were exercised on
-the device while developing this package.
+version 0003001a, on 2026-12-03. Read-only commands were exercised on the
+device while developing this package, and so was the constant-temperature
+hold of src/miocooker/profiles.py (hold_profile): set_start with the yoghurt
+program rewritten to hold 55, 60 and 70 °C, a three-minute hold that the
+cooker ended by itself, and set_func end02 stopping a hold. The delayed start
+of src/miocooker/profiles.py (with_delay) was exercised on the same device:
+the cooker waited in mode precook, switched on by itself at the minute computed
+from the ready time, gave the wait up on set_func end02, and kept waiting
+without starting when the ready time had already passed. The layout of
+that hold was established by experiment on this cooker: in the yoghurt packet
+of the normal models the thermostat band is five bytes that follow the head
+0f 27 03 00 91, and moving them together with the three power bytes keeps the
+water at another temperature. A similar hold for the Taiwan model
+chunmi.cooker.tw1, whose packets have another layout, is described by
+ilshang2/xiaomi-rice-cooker-ha (https://github.com/ilshang2/xiaomi-rice-cooker-ha,
+MIT); none of its code is part of this package.
 
 Golos Text (SIL Open Font License 1.1)
 
@@ -83,8 +107,12 @@ Golos-Text-OFL.txt. The files are unmodified subsets and keep the font's name.
 
 The Xiaomi account sign-in (QR code, pass token, device list) follows the
 request formats of the projects named above. It was exercised against a local
-emulation of the Xiaomi services in the tests, not against the live services
-while developing this package. The web interface was exercised in a browser
-against a bridge over a stub cooker; start and stop were never sent from it to
-the device. Starting a built-in program with another duration follows the
-plugin's own way of setting the time and was not exercised on the device.
+emulation of the Xiaomi services in the tests and, on 2026-12-03, once against
+the live services: the QR code was scanned, the device list read and the
+cooker's token checked on the LAN. The replacing of an expired QR code was
+exercised against the emulation only. The web interface was exercised in a browser
+against a bridge over a stub cooker only: start and stop were sent to the
+device from a script over the client, not from the page. Starting a built-in
+program with another duration follows the plugin's own way of setting the time
+and was not exercised on the device; the hold writes its time the same way,
+and a three-minute hold ended on its own.

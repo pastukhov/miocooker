@@ -43,6 +43,10 @@ def discovery(topics, *, device_id: str, name: str, model: str | None,
       "temperature", title("Температура", "Temperature"), "{{ value_json.temperature }}",
       device_class="temperature", unit_of_measurement="°C", state_class="measurement",
     ),
+    "target": sensor(
+      "target", title("Цель", "Target"), "{{ value_json.target }}",
+      device_class="temperature", unit_of_measurement="°C",
+    ),
     "remaining": sensor(
       "remaining", title("Осталось", "Time left"), "{{ value_json.remaining }}", device_class="duration",
       unit_of_measurement="min", state_class="measurement", icon="mdi:timer-sand",

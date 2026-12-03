@@ -121,11 +121,13 @@ async def confirm_on_lan(record: dict) -> bool:
 
 
 async def sign_in(session: aiohttp.ClientSession, config, qr_image: Path, *,
-                  endpoints: Endpoints | None = None, announce=qr.announce) -> list[dict]:
+                  endpoints: Endpoints | None = None, announce=qr.announce,
+                  qr_wait: float = qr.QR_WAIT) -> list[dict]:
   """Sign in to Xiaomi Home and save the cookers of the account to the device store.
 
   Saved credentials are reused while Xiaomi accepts them; otherwise the QR code
-  written to `qr_image` has to be scanned in Xiaomi Home while this runs.
+  written to `qr_image` has to be scanned in Xiaomi Home while this runs; an
+  expired code is replaced until `qr_wait` seconds have passed.
   Every supported cooker is then asked for its status on the LAN, which proves
   its token and finds its address.
   """
@@ -142,7 +144,7 @@ async def sign_in(session: aiohttp.ClientSession, config, qr_image: Path, *,
   if credentials is None:
     await qr.login(
       session, config.xiaomi_credentials, qr_image, account=client.account,
-      hosts=endpoints.hosts, scheme=endpoints.scheme, announce=announce,
+      hosts=endpoints.hosts, scheme=endpoints.scheme, announce=announce, wait=qr_wait,
     )
     credentials = read_credentials(config.xiaomi_credentials)
     await client.login_with_token(**credentials)
