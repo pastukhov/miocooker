@@ -1,0 +1,155 @@
+# SPDX-FileCopyrightText: 2026 Artem Pastukhov
+# SPDX-License-Identifier: GPL-3.0-only
+"""Command-line entry points for the cooker and the cooker-to-MQTT bridge."""
+
+import argparse
+import asyncio
+import json
+import logging
+import os
+import signal
+from dataclasses import asdict
+from datetime import datetime
+from pathlib import Path
+
+import aiohttp
+
+from . import __version__, profiles
+from .config import Config, load_config
+from .cooker import cooker_from_config
+from .protocol import MiioError, discover
+from .state import read_status, state_payload
+from .xiaomi.errors import XiaomiError
+
+LOG = logging.getLogger("miocooker")
+
+
+def arguments(argv=None):
+  parser = argparse.ArgumentParser(prog="miocooker")
+  parser.add_argument("-c", "--config", type=Path, default=Path("config.toml"))
+  parser.add_argument("-v", "--verbose", action="store_true", help="Debug logging")
+  parser.add_argument("--version", action="version", version=__version__)
+  commands = parser.add_subparsers(dest="command", required=True)
+  commands.add_parser("status", help="Read the cooker state as JSON")
+  commands.add_parser("info", help="Read model, firmware and MAC as JSON")
+  commands.add_parser("programs", help="List the built-in programs as JSON")
+  commands.add_parser("temp-history", help="Read the temperatures recorded while cooking")
+  commands.add_parser("stop", help="Stop cooking")
+  commands.add_parser("discover", help="List miIO devices on the local network; needs no config")
+  login = commands.add_parser(
+    "login", help="Sign in to Xiaomi Home by QR code and save the cooker tokens",
+  )
+  login.add_argument(
+    "--qr-image", type=Path, help="Where to save the QR code; default login-qr.png next to login.json",
+  )
+  login.add_argument("--show-token", action="store_true", help="Print the tokens instead of masking them")
+  commands.add_parser("mqtt", help="Run the MQTT bridge")
+  start = commands.add_parser("start", help="Start a program by id or a raw hex profile")
+  start.add_argument("program", metavar="PROGRAM")
+  start.add_argument("--minutes", type=int, help="Another duration, within the program's range")
+  raw = commands.add_parser("raw", help="Send any miIO command; needs allow_raw = true")
+  raw.add_argument("method")
+  raw.add_argument("params", nargs="?", default="[]", help="JSON list of parameters")
+  return parser.parse_args(argv)
+
+
+def emit(value) -> None:
+  print(json.dumps(value, indent=2, ensure_ascii=False))
+
+
+async def run(args, config: Config | None) -> bool:
+  loop = asyncio.get_running_loop()
+  task = asyncio.current_task()
+  loop.add_signal_handler(signal.SIGTERM, task.cancel)
+  try:
+    if args.command == "discover":
+      found = await discover()
+      for address, (device_id, mac) in sorted(found.items()):
+        print(address, device_id.hex(), mac.hex() if mac else "-", sep="\t")
+      return True
+    if args.command == "login":
+      from .account import report, sign_in
+
+      qr_image = args.qr_image or config.xiaomi_credentials.parent / "login-qr.png"
+      async with aiohttp.ClientSession() as session:
+        records = await sign_in(session, config, qr_image)
+      for line in report(records, config.xiaomi_devices, show_token=args.show_token):
+        print(line)
+      if not records:
+        raise ValueError("No chunmi.cooker device in this Xiaomi account")
+      return True
+    cooker = cooker_from_config(config)
+    try:
+      if args.command == "mqtt":
+        from .service import Bridge
+
+        return await Bridge(config, cooker).run()
+      if args.command == "status":
+        status, temperature = await read_status(cooker)
+        state = state_payload(
+          status, temperature=temperature, language=config.language, now=datetime.now().astimezone(),
+        )
+        state["raw"] = asdict(status)
+        emit(state)
+      elif args.command == "info":
+        emit(await cooker.info())
+      elif args.command == "programs":
+        group = profiles.group_for_model(cooker.model)
+        emit([
+          {**vars(profiles.PROGRAMS[program]), **vars(profiles.profile_times(profiles.PROFILES[group][program]))}
+          for program in profiles.PROFILES[group]
+        ])
+      elif args.command == "temp-history":
+        emit(list(await cooker.temperature_history()))
+      elif args.command == "start":
+        if profiles.valid_profile_hex(args.program) and not config.allow_raw:
+          raise ValueError("Starting a raw profile needs allow_raw = true")
+        started = await cooker.start(args.program, args.minutes)
+        LOG.info(
+          "Started %s%s", args.program if started == args.program.lower() else started[:8] + "…",
+          f" for {args.minutes} minutes" if args.minutes is not None else "",
+        )
+      elif args.command == "stop":
+        await cooker.stop()
+        LOG.info("Cooking stopped")
+      elif args.command == "raw":
+        if not config.allow_raw:
+          raise ValueError("raw commands are disabled; set allow_raw = true")
+        try:
+          params = json.loads(args.params)
+        except ValueError:
+          raise ValueError("params must be a JSON list") from None
+        if not isinstance(params, list):
+          raise ValueError("params must be a JSON list")
+        emit(await cooker.raw(args.method, params))
+      return True
+    finally:
+      cooker.close()
+  except asyncio.CancelledError:
+    return True
+  finally:
+    loop.remove_signal_handler(signal.SIGTERM)
+
+
+def main(argv=None) -> int:
+  os.umask(0o077)
+  args = arguments(argv)
+  logging.basicConfig(
+    level=logging.DEBUG if args.verbose else logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
+  )
+  try:
+    config = None if args.command == "discover" else load_config(args.config)
+    return 0 if asyncio.run(run(args, config)) else 1
+  except (MiioError, XiaomiError) as exc:
+    LOG.error("%s", exc)
+  except (FileNotFoundError, PermissionError) as exc:
+    LOG.error("%s opening the configuration", type(exc).__name__)
+  except ValueError as exc:
+    LOG.error("%s", exc)
+  except OSError as exc:
+    LOG.error("Operation failed (%s)", type(exc).__name__)
+  return 1
+
+
+if __name__ == "__main__":
+  raise SystemExit(main())

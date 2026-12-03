@@ -1,0 +1,35 @@
+name: miocooker
+
+services:
+  miocooker:
+    build: .
+    image: miocooker
+    container_name: miocooker
+    restart: unless-stopped
+    # miIO is UDP on the local network; host networking keeps broadcasts,
+    # the device clock handshake and ARP lookups working.
+    network_mode: host
+    env_file: local/endpoints.env
+    environment:
+      TZ: ${TZ:-Europe/Moscow}
+    volumes:
+      # Read-only: the gateway needs the configuration and the device store
+      # with the cooker tokens, nothing more.
+      - ./local:/config:ro
+    user: "${UID:-1000}:${GID:-1000}"
+
+  # One-off commands that write into local/, above all the Xiaomi sign-in:
+  #   docker compose run --rm tools login
+  # The profile keeps this service out of `docker compose up`.
+  tools:
+    build: .
+    image: miocooker
+    profiles: ["tools"]
+    network_mode: host
+    environment:
+      TZ: ${TZ:-Europe/Moscow}
+    volumes:
+      - ./local:/config
+    user: "${UID:-1000}:${GID:-1000}"
+    entrypoint: ["miocooker", "-c", "/config/config.toml"]
+    command: ["login"]

@@ -1,0 +1,14 @@
+**
+!Dockerfile
+!pyproject.toml
+!LICENSE
+!NOTICE
+!src/
+!src/miocooker/
+!src/miocooker/*.py
+!src/miocooker/xiaomi/
+!src/miocooker/xiaomi/*.py
+!src/miocooker/static/
+!src/miocooker/static/*
+!src/miocooker/data/
+!src/miocooker/data/*.json

@@ -1,0 +1,90 @@
+miIO protocol and cooker menus
+
+This package is licensed under GPL-3.0-only; see LICENSE.
+
+Xiaomi account sign-in and HTTP checks (MIT portions)
+
+src/miocooker/xiaomi/ (crypto.py, cloud.py, qr.py, errors.py, files.py) and
+the sign-in flow in src/miocooker/account.py are adapted from xiaomiqtt
+(https://github.com/pastukhov/xiaomiqtt), Copyright (c) 2026 Kosztyk: the QR
+sign-in, the pass-token login and the signed cloud requests. The request
+checks in src/miocooker/web.py (the Host and Origin checks, the response
+headers and the skeleton of the aiohttp application) follow the HTTP dashboard
+of xiaomiqtt and of mqtt-camera-frontend, which grew out of it, Copyright (c)
+2026 Kosztyk. The cloud client of xiaomiqtt ports the Xiaomi account client of AlexxIT/go2rtc
+(pkg/xiaomi/cloud.go), Copyright (c) 2022 Alexey Khit. Both projects are
+released under the MIT License, reproduced below as it applies to these files:
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+The rest of this package is GPL-3.0-only; the MIT license covers only the
+files named above.
+
+src/miocooker/protocol.py is an original asyncio implementation of the miIO
+protocol as it is publicly documented: the 32-byte frame layout, the MD5
+checksum over header, token and payload, AES-128-CBC with a key derived from
+the device token, the hello handshake and the rule to stamp requests with the
+device's own clock. These protocol facts were studied in python-miio
+(GPL-3.0-only, https://github.com/rytilahti/python-miio), which credits
+gst666's xpn.py for the original analysis, and they are implemented
+independently in several other projects, for example the OpenHAB miIO binding
+and homebridge-miio. No python-miio source code is part of this package;
+python-miio serves only as an optional oracle in tests/test_protocol.py.
+
+The property layout of chunmi.cooker devices decoded in src/miocooker/cooker.py
+(func, menu, stage, temp, t_func, t_precook, t_cook, setting, delay, version,
+favorite, custom) and the set_start, set_func and get_temp_history commands
+were documented by the python-miio and syssi/xiaomi_cooker projects
+(https://github.com/rytilahti/python-miio,
+https://github.com/syssi/xiaomi_cooker).
+
+The layout of the profile header, read in src/miocooker/profiles.py
+(recipe id, flags, the duration and its limits as hours and minutes, and the
+CRC-16/CCITT-FALSE checksum at the end), is the one the Xiaomi Mi Home rice
+cooker plugin uses in its CookProfile class. That class was published as
+decompiled JavaScript by syssi in https://github.com/syssi/xiaomi_cooker/issues/15
+and is quoted here as a source of protocol facts only; none of its code is part
+of this package.
+
+src/miocooker/data/profiles.json holds the factory cooking menus of
+chunmi.cooker.press1, press2 and normal1-normal5 devices as hex profiles.
+The strings are data produced by the Xiaomi Mi Home rice cooker plugins and
+understood by the cooker firmware. They were collected from that app by the
+python-miio project and are redistributed here for interoperability.
+
+Verified on hardware: chunmi.cooker.normal2, Wi-Fi firmware 2.1.3, MCU
+version 0003001a, on 2026-12-03. Only read-only commands were exercised on
+the device while developing this package.
+
+Golos Text (SIL Open Font License 1.1)
+
+src/miocooker/static/golos-text-cyrillic.woff2 and golos-text-latin.woff2 are
+the Cyrillic and Latin subsets of Golos Text, Copyright 2019 The Golos Text
+Project Authors (https://github.com/googlefonts/golos-text), as Google Fonts
+serves them. The font is distributed under the SIL Open Font License,
+Version 1.1; the license text is shipped next to the font files as
+Golos-Text-OFL.txt. The files are unmodified subsets and keep the font's name.
+
+The Xiaomi account sign-in (QR code, pass token, device list) follows the
+request formats of the projects named above. It was exercised against a local
+emulation of the Xiaomi services in the tests, not against the live services
+while developing this package. The web interface was exercised in a browser
+against a bridge over a stub cooker; start and stop were never sent from it to
+the device. Starting a built-in program with another duration follows the
+plugin's own way of setting the time and was not exercised on the device.

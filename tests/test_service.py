@@ -1,0 +1,222 @@
+# SPDX-FileCopyrightText: 2026 Artem Pastukhov
+# SPDX-License-Identifier: GPL-3.0-only
+import asyncio
+import json
+
+import pytest
+from types import SimpleNamespace
+
+from miocooker import profiles
+from miocooker.cooker import CookerStatus
+from miocooker.protocol import MiioError
+from conftest import RUNNING, make_bridge
+
+async def test_start_command():
+  bridge, cooker, broker = make_bridge()
+  result = await bridge._execute(broker, b'{"action":"start","profile":"kuaizhu","request_id":"r1"}')
+  assert result["ok"] is True and result["error"] is None
+  assert (result["action"], result["request_id"], result["program"]) == ("start", "r1", "kuaizhu")
+  assert result["profile"] == profiles.profile_hex("MODEL_NORMAL_GROUP1", "kuaizhu")
+  assert cooker.calls[0] == ("start", result["profile"], None)
+  # The state is refreshed right after the command.
+  assert broker.to(bridge.topics.state) == [result["state"]]
+  assert broker.published[0] == (bridge.topics.state, result["state"], True)
+  assert result["state"]["keep_warm"] is True
+
+
+async def test_stop_and_status_commands():
+  bridge, cooker, broker = make_bridge()
+  stopped = await bridge._execute(broker, b'{"action":"stop"}')
+  assert stopped["ok"] is True and ("stop",) in cooker.calls
+  status = await bridge._execute(broker, b'{"action":"status","request_id":42}')
+  assert (status["ok"], status["request_id"], status["state"]["mode"]) == (True, 42, "autokeepwarm")
+  assert cooker.calls[-2:] == [("status",), ("history",)]
+
+
+async def test_raw_is_disabled_by_default():
+  bridge, cooker, broker = make_bridge()
+  result = await bridge._execute(broker, b'{"action":"raw","method":"set_func","params":["nowarn"]}')
+  assert (result["ok"], result["action"]) == (False, "raw")
+  assert "allow_raw" in result["error"]
+  assert cooker.calls == []
+
+
+async def test_raw_when_allowed():
+  bridge, cooker, broker = make_bridge(allow_raw=True)
+  result = await bridge._execute(broker, b'{"action":"raw","method":"get_prop","params":["menu"]}')
+  assert (result["ok"], result["result"]) == (True, ["ok"])
+  assert cooker.calls[0] == ("raw", "get_prop", ["menu"])
+  profile = profiles.profile_hex("MODEL_NORMAL_GROUP1", "cake")
+  started = await bridge._execute(broker, json.dumps({"action": "start", "profile_hex": profile}).encode())
+  assert (started["ok"], started["program"]) == (True, None)
+  assert cooker.calls[3] == ("start", profile, None)
+
+
+async def test_start_with_another_duration():
+  bridge, cooker, broker = make_bridge()
+  result = await bridge._execute(broker, b'{"action":"start","profile":"zhuzhou","minutes":120}')
+  assert (result["ok"], result["program"], result["minutes"]) == (True, "zhuzhou", 120)
+  assert cooker.calls[0] == ("start", result["profile"], 120)
+  # The number must be whole; the range is the cooker client's to check.
+  for minutes in ('"120"', "120.5", "true", "[120]"):
+    result = await bridge._execute(
+      broker, f'{{"action":"start","profile":"zhuzhou","minutes":{minutes}}}'.encode(),
+    )
+    assert (result["ok"], result.get("minutes")) == (False, None), minutes
+    assert "'minutes' must be a whole number" in result["error"], minutes
+  # Only the first command reached the cooker, followed by its state read.
+  assert [call[0] for call in cooker.calls] == ["start", "status", "history"]
+
+
+async def test_raw_profile_needs_opt_in():
+  bridge, cooker, broker = make_bridge()
+  profile = profiles.profile_hex("MODEL_NORMAL_GROUP1", "cake")
+  result = await bridge._execute(broker, json.dumps({"action": "start", "profile": profile}).encode())
+  assert result["ok"] is False and "allow_raw" in result["error"]
+  assert cooker.calls == []
+
+
+async def test_bad_commands_are_reported():
+  bridge, cooker, broker = make_bridge()
+  for payload, fragment in [
+    (b"not json", "JSON"), (b"[1, 2]", "JSON object"), (b'{"action":"fly"}', "Unknown action"),
+    (b'{"action":"start"}', "profile"), (b'{"action":"start","profile":5}', "profile"),
+    (b'{"action":"start","profile":"pizza"}', "pizza"),
+    (b'{"action":"raw","method":"miio.info"}', "allow_raw"),
+  ]:
+    result = await bridge._execute(broker, payload)
+    assert (result["ok"], result["error"] is not None) == (False, True), payload
+    assert fragment in result["error"], payload
+  assert cooker.calls == []
+
+
+async def test_device_failure_keeps_the_error():
+  bridge, cooker, broker = make_bridge()
+  cooker.fail = True
+  result = await bridge._execute(broker, b'{"action":"start","profile":"kuaizhu"}')
+  assert result["ok"] is False and "did not answer" in result["error"]
+  assert result["state"] is None
+  assert broker.to(bridge.topics.state) == []
+
+
+async def test_state_is_published_only_when_it_changes():
+  bridge, cooker, broker = make_bridge()
+  await bridge._publish_state(broker, cooker.value)
+  assert len(broker.to(bridge.topics.state)) == 1
+  await bridge._publish_state(broker, cooker.value)
+  assert len(broker.to(bridge.topics.state)) == 1
+  cooker.value = CookerStatus.from_values(RUNNING)
+  await bridge._publish_state(broker, cooker.value)
+  states = broker.to(bridge.topics.state)
+  assert len(states) == 2
+  assert (states[0]["mode"], states[1]["mode"]) == ("autokeepwarm", "running")
+  assert states[1]["temperature"] == 62
+
+
+async def drive_poll(bridge, broker, until, timeout=5):
+  task = asyncio.create_task(bridge._poll(broker))
+  try:
+    async with asyncio.timeout(timeout):
+      while not until():
+        await asyncio.sleep(0.01)
+  finally:
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+      await task
+
+
+async def test_first_answer_announces_reachability():
+  bridge, cooker, broker = make_bridge(poll_interval=0.01)
+  await drive_poll(bridge, broker, lambda: bridge._reachable is True)
+  assert broker.to(bridge.topics.reachable) == ["online"]
+  assert cooker.calls[0] == ("status",)
+  assert len(broker.to(bridge.topics.state)) == 1
+
+
+async def test_poll_reports_reachability():
+  bridge, cooker, broker = make_bridge(poll_interval=0.01, idle_poll_interval=0.01)
+  cooker.fail = True
+  await drive_poll(bridge, broker, lambda: bridge._reachable is False)
+  assert cooker.calls[0] == ("status",) and bridge._reachable is False
+  assert broker.to(bridge.topics.reachable) == ["offline"]
+  assert broker.to(bridge.topics.state) == []
+
+
+async def test_poll_recovers():
+  bridge, cooker, broker = make_bridge(poll_interval=0.01, idle_poll_interval=0.5)
+  cooker.value = CookerStatus.from_values(["waiting", "0001", "null", "22", "60", "-1", "60"])
+  cooker.fail = True
+  await drive_poll(bridge, broker, lambda: bridge._reachable is False)
+  cooker.fail = False
+  await drive_poll(bridge, broker, lambda: bridge._reachable is True)
+  assert broker.to(bridge.topics.reachable) == ["offline", "online"]
+  assert broker.to(bridge.topics.state)[-1]["mode"] == "waiting"
+  assert bridge._interval(cooker.value) == 0.5
+  assert bridge._interval(CookerStatus.from_values(RUNNING)) == 0.01
+
+
+async def test_refresh_info_updates_discovery_once():
+  bridge, cooker, broker = make_bridge()
+  bridge._device_id = "miocooker_40313c123456"
+  bridge._discovery = bridge._discovery_message()
+  topic = "homeassistant/device/miocooker_40313c123456/config"
+  await bridge._refresh_info(broker)
+  assert broker.to(topic) == []  # the cooker still does not answer miio.info
+  cooker.info_available = True
+  await bridge._refresh_info(broker)
+  assert broker.to(topic) == []  # and the retry interval has not passed yet
+  bridge._info_tried = 0.0  # ten minutes later
+  await bridge._refresh_info(broker)
+  payload = json.loads(broker.to(topic)[0])
+  assert (payload["device"]["model"], payload["device"]["sw_version"]) == ("chunmi.cooker.normal2", "2.1.3")
+  await bridge._refresh_info(broker)
+  assert len(broker.to(topic)) == 1
+  assert ("info", 3.0) in cooker.calls
+
+
+async def test_refresh_info_without_discovery():
+  bridge, cooker, broker = make_bridge(home_assistant=False)
+  cooker.info_available = True
+  bridge._device_id = "miocooker_40313c123456"
+  await bridge._refresh_info(broker)
+  assert broker.published == []
+  assert bridge._discovery is None and bridge.cooker.model == "chunmi.cooker.normal2"
+
+
+async def test_identity_prefers_info_then_config(monkeypatch):
+  import miocooker.service as module
+
+  monkeypatch.setattr(module, "arp_mac", lambda ip: pytest.fail("ARP must not be needed"))
+  bridge, cooker, broker = make_bridge(cooker_mac="40313c123456")
+  assert await bridge._identify() == "miocooker_40313c123456"
+  bridge, cooker, broker = make_bridge()
+  cooker.info_available = True
+  assert await bridge._identify() == "miocooker_40313c123456"
+
+
+async def test_identity_falls_back_to_arp_then_handshake(monkeypatch):
+  import miocooker.service as module
+
+  bridge, cooker, broker = make_bridge()
+  monkeypatch.setattr(module, "arp_mac", lambda ip: bytes.fromhex("40313c123456"))
+  assert await bridge._identify() == "miocooker_40313c123456"
+  seen = []
+  def arp(ip):
+    seen.append(ip)
+    return bytes.fromhex("aabbccddeeff") if len(seen) > 1 else None
+
+  monkeypatch.setattr(module, "arp_mac", arp)
+  cooker.client = SimpleNamespace(handshake=failing_handshake)
+  with pytest.raises(ValueError, match="cooker.mac"):
+    await bridge._identify()
+  cooker.client = SimpleNamespace(handshake=ok_handshake)
+  assert await bridge._identify() == "miocooker_aabbccddeeff"
+  assert seen == ["192.0.2.10"] * 2
+
+
+async def ok_handshake():
+  return b"\x07\x27\x94\x04", 1
+
+
+async def failing_handshake():
+  raise MiioError("192.0.2.10 did not answer in time")

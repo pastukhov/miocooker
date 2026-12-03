@@ -1,0 +1,47 @@
+# Copy to local/config.toml. Environment variables override these values.
+name = "Мультиварка"
+language = "ru"               # Labels in MQTT state and Home Assistant: ru or en
+poll_interval = 10            # Seconds between polls while the cooker is busy
+idle_poll_interval = 30       # Seconds between polls while the cooker waits
+request_timeout = 5
+retries = 2
+# Raw profiles and arbitrary miIO commands over MQTT and the CLI.
+allow_raw = false
+
+# Written by `miocooker login`; relative names count from this file.
+[xiaomi]
+credentials = "login.json"    # Xiaomi account sign-in, only needed to log in
+devices = "devices.json"      # The cookers of the account with their tokens
+
+[cooker]
+# Nothing else is needed after `miocooker login`: the address, token, model
+# and MAC come from devices.json. With several cookers choose one by its id:
+# did = "100000001"
+
+# Or use a token you already have; devices.json is then not read.
+# ip = "192.168.0.100"
+# token = "0123456789abcdef0123456789abcdef"
+# Optional when logging in. Read from the cooker at startup when omitted.
+# model = "chunmi.cooker.normal2"
+# Recommended with a manual token: keeps the Home Assistant device stable
+# across DHCP changes.
+# mac = "40:31:3C:12:34:56"
+
+[web]
+# A page with the state and the programs, http://127.0.0.1:8098 on the machine
+# running the bridge.
+enabled = true
+host = "127.0.0.1"
+port = 8098
+# To open it from a phone, name the address of this machine on the home network
+# here (or 0.0.0.0 for all of them). The page has no password and is not
+# encrypted: anyone who reaches the port can start a program.
+# host = "0.0.0.0"
+
+[mqtt]
+host = "192.168.0.2"
+port = 1883
+tls = false
+# topic_prefix = "home"
+# discovery_prefix = "homeassistant"
+home_assistant = true

@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Мультиварка</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main>
+    <header class="top">
+      <h1 id="name">Мультиварка</h1>
+      <p id="link" class="link" role="status">Подключение…</p>
+    </header>
+
+    <section class="dial" id="dial" data-heat="pending" aria-labelledby="mode">
+      <svg class="coil" id="coil" viewBox="0 0 400 400" aria-hidden="true">
+        <circle class="track" cx="200" cy="200" r="190"/>
+        <circle class="progress" id="progress" cx="200" cy="200" r="190"/>
+        <g id="winding" class="winding"></g>
+      </svg>
+      <div class="readout">
+        <p id="mode" class="mode" aria-live="polite">—</p>
+        <p id="value" class="value" role="img" aria-label="—"><span class="dash">—</span></p>
+        <p id="hint" class="hint"></p>
+      </div>
+    </section>
+
+    <p id="facts" class="facts"></p>
+
+    <section class="control" aria-labelledby="control-title">
+      <h2 id="control-title">Управление</h2>
+      <div class="fields">
+        <div class="field">
+          <label class="field-label" id="program-label" for="program">Программа</label>
+          <span class="pick">
+            <select id="program"></select>
+          </span>
+          <p id="description" class="field-note"></p>
+        </div>
+        <div class="field">
+          <p class="field-label" id="duration-label">Длительность</p>
+          <p id="duration-fixed" class="field-value" aria-labelledby="duration-label" hidden></p>
+          <span class="amount" id="amount" hidden>
+            <input type="number" id="minutes" inputmode="numeric" aria-labelledby="duration-label">
+            <span class="unit" id="unit">мин</span>
+          </span>
+          <p id="duration-range" class="field-note" hidden></p>
+        </div>
+      </div>
+      <p id="blocked" class="blocked" hidden></p>
+      <p class="action">
+        <button type="button" id="start" class="button primary">Запустить</button>
+        <button type="button" id="stop" class="button" hidden>Остановить</button>
+      </p>
+      <p id="message" class="message" role="status" aria-live="polite"></p>
+    </section>
+    <noscript><p class="blocked">Для управления нужен JavaScript.</p></noscript>
+  </main>
+</body>
+</html>
