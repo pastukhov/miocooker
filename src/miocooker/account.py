@@ -120,16 +120,17 @@ async def confirm_on_lan(record: dict) -> bool:
   return False
 
 
-async def sign_in(session: aiohttp.ClientSession, config, qr_image: Path, *,
+async def sign_in(session: aiohttp.ClientSession, config, qr_image: Path | None = None, *,
                   endpoints: Endpoints | None = None, announce=qr.announce,
-                  qr_wait: float = qr.QR_WAIT) -> list[dict]:
+                  qr_wait: float = qr.QR_WAIT, show=None, ready=None) -> list[dict]:
   """Sign in to Xiaomi Home and save the cookers of the account to the device store.
 
   Saved credentials are reused while Xiaomi accepts them; otherwise the QR code
-  written to `qr_image` has to be scanned in Xiaomi Home while this runs; an
-  expired code is replaced until `qr_wait` seconds have passed.
-  Every supported cooker is then asked for its status on the LAN, which proves
-  its token and finds its address.
+  written to `qr_image`, or handed to `show(png)`, has to be scanned in Xiaomi
+  Home while this runs; an expired code is replaced until `qr_wait` seconds
+  have passed. `ready()` is called once the account is signed in. Every
+  supported cooker is then asked for its status on the LAN, which proves its
+  token and finds its address.
   """
   endpoints = endpoints or Endpoints()
   client = cloud.XiaomiCloud(session, account=endpoints.account, api=endpoints.api)
@@ -144,11 +145,13 @@ async def sign_in(session: aiohttp.ClientSession, config, qr_image: Path, *,
   if credentials is None:
     await qr.login(
       session, config.xiaomi_credentials, qr_image, account=client.account,
-      hosts=endpoints.hosts, scheme=endpoints.scheme, announce=announce, wait=qr_wait,
+      hosts=endpoints.hosts, scheme=endpoints.scheme, announce=announce, wait=qr_wait, show=show,
     )
     credentials = read_credentials(config.xiaomi_credentials)
     await client.login_with_token(**credentials)
     LOG.info("Xiaomi credentials saved to %s", config.xiaomi_credentials)
+  if ready is not None:
+    ready()
   devices = await client.devices()
   records = cooker_records(devices, client.region)
   LOG.info("Region %s: %d device(s), %d cooker(s)", client.region, len(devices), len(records))

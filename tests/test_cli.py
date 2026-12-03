@@ -7,7 +7,7 @@ import json
 import pytest
 from fake_xiaomi import COOKER_TOKEN
 
-from miocooker import cli
+from miocooker import cli, service
 from miocooker.config import load_config
 
 CONFIG = '[xiaomi]\ncredentials = "login.json"\ndevices = "devices.json"\n[mqtt]\nhost = "192.0.2.2"\n'
@@ -106,11 +106,26 @@ async def test_expired_qr_code_is_replaced(tmp_path, capsys, fake_endpoints, fak
   assert cli.arguments(("login",)).qr_wait == qr.QR_WAIT
 
 
-def test_messages_without_a_cooker(tmp_path, caplog):
+def test_messages_without_a_cooker(tmp_path, caplog, monkeypatch):
   config = write(tmp_path, '[mqtt]\nhost = "192.0.2.2"\n')
   assert cli.main(["-c", str(config), "status"]) == 1
-  assert "No cooker token: run `miocooker login` or set cooker.token" in caplog.text
-  assert cli.main(["-c", str(config), "mqtt"]) == 1
+  assert "No cooker token: run `miocooker login`, open the web page or set cooker.token" in caplog.text
+  # With the page on, the bridge starts without a cooker: the page signs in to find one.
+  started = []
+
+  class Gateway:
+    def __init__(self, config, cooker):
+      started.append(cooker)
+
+    async def run(self):
+      return True
+
+  monkeypatch.setattr(service, "Bridge", Gateway)
+  assert cli.main(["-c", str(config), "mqtt"]) == 0 and started == [None]
+  # Without the page there is nowhere to sign in from.
+  write(tmp_path, '[mqtt]\nhost = "192.0.2.2"\n[web]\nenabled = false\n')
+  assert cli.main(["-c", str(config), "mqtt"]) == 1 and started == [None]
+  write(tmp_path)
   assert cli.main(["-c", str(tmp_path / "missing.toml"), "login"]) == 1
   assert "FileNotFoundError opening the configuration" in caplog.text
   assert cli.main(["-c", str(config), "start", "kuaizhu"]) == 1

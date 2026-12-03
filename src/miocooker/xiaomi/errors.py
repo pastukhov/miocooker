@@ -11,6 +11,10 @@ class AuthenticationError(XiaomiError):
   """The account needs to be authenticated again."""
 
 
+class CodeExpired(AuthenticationError):
+  """The QR code was not scanned while it was offered."""
+
+
 class CloudError(XiaomiError):
   """A cloud request failed; the numeric cloud code is safe to show."""
 

@@ -4,7 +4,7 @@
 
 A gateway for Xiaomi `chunmi.cooker.normal1–5` and `press1/press2` rice cookers. It reads the state over the local miIO protocol, starts programs and publishes everything to MQTT. Home Assistant picks up the device through MQTT Discovery; scripts in any language drive the cooker by publishing JSON to the command topic, and a web page with the state and the programs is there for people. The same road starts a **sous-vide** hold: the cooker keeps the water at a set temperature and stops by itself on its timer.
 
-**Where the internet is not needed.** The token is obtained once: by a QR code from the Xiaomi Home account, or ready-made from another tool. After that the gateway only needs the local network to the cooker (UDP 54321) and an MQTT broker. The Xiaomi cloud plays no part while the gateway runs.
+**Where the internet is not needed.** The token is obtained once: by a QR code from the Xiaomi Home account, shown by the gateway's web page or by `miocooker login`, or ready-made from another tool. After that the gateway only needs the local network to the cooker (UDP 54321) and an MQTT broker. The Xiaomi cloud plays no part while the gateway runs.
 
 Verified on `chunmi.cooker.normal2` with Wi-Fi firmware 2.1.3. The `eh1`, `pre_cooker.eh1` and `k1pro1` models speak a different protocol and are not supported.
 
@@ -22,28 +22,23 @@ You need Linux with Docker, an MQTT broker and a phone with Mi Home signed into 
    ```
 
    Fill `[mqtt]` in `local/config.toml`. `[cooker]` can stay empty.
-2. **Token by QR code.** The cooker has to be plugged in and on the same network as the server. The internet is needed for this step.
+2. **Token by QR code, from the page.** The cooker has to be plugged in and on the same network as the server. The internet is needed for this step.
 
    ```bash
    docker compose build
-   docker compose run --rm tools login
+   docker compose up -d
    ```
 
-   The command saves a QR code as **`local/login-qr.png`** and waits for up to five minutes (`--qr-wait` changes that). A code lives for about a minute and a half: when it expires, the command saves a new one to the same file and says so on the terminal. Open the file on your computer and scan the code with Mi Home. Over SSH, copy the file from the server while the command waits, and again after each message about a new code.
+   Without a token the gateway starts with the setup: open the [web page](#web-interface) — **http://127.0.0.1:8098** on the machine running the container, or from another computer through a tunnel `ssh -L 8098:127.0.0.1:8098 server` — and scan the QR code on it with Mi Home on your phone. A code lives for about a minute and a half and is replaced by itself; when nobody scans it for five minutes, the page offers to show the code again.
 
-   Once you confirm, the command saves the account credentials to `local/login.json` and the cookers of the account with their tokens to `local/devices.json`, both with mode `0600`, and removes the QR code. It then asks each cooker for its status over the local network, which proves the token and finds its address. Every cooker gets one line with its name, model, `did`, cloud region, address, MAC, token and the outcome, for example `token verified on the LAN` or `not found on the LAN`; the last line names `devices.json`.
+   Once it is scanned, the gateway saves the account credentials to `local/login.json` and the cookers of the account with their tokens to `local/devices.json`, both with mode `0600`, and asks each supported cooker for its status over the local network, which proves the token and finds its address. The page then says `Cooker «…» found. The gateway is restarting…`; the gateway exits and Docker brings it back with the token, and the page becomes the page with the controls.
 
-   The token is printed masked; `--show-token` prints it in full.
+   When the cooker does not answer (switched off or on another network), the page names it and offers `Try again`: another round needs no new scan. When several cookers qualify, the page lists them with their `did`: name one with `did` in `[cooker]` and run `docker compose restart miocooker`.
 
    **A token you already have.** When the token comes from another tool such as [Xiaomi-cloud-tokens-extractor](https://github.com/PiotrMachowski/Xiaomi-cloud-tokens-extractor), set `ip`, `token` and `mac` in `[cooker]`; `devices.json` is then not read. The Mi Home app shows the address and MAC under network information.
-3. **Run.**
 
-   ```bash
-   docker compose up -d
-   docker compose logs -f
-   ```
-
-   The log shows `Web interface on http://localhost:8098`: the [web page](#web-interface) with the controls.
+   **From the command line.** `docker compose run --rm tools login` does the same before the gateway runs, page or no page. The command saves a QR code as **`local/login-qr.png`** and waits for up to five minutes (`--qr-wait` changes that). A code lives for about a minute and a half: when it expires, the command saves a new one to the same file and says so on the terminal. Open the file on your computer and scan the code with Mi Home. Over SSH, copy the file from the server while the command waits, and again after each message about a new code. Every cooker gets one line with its name, model, `did`, cloud region, address, MAC, token and the outcome, for example `token verified on the LAN` or `not found on the LAN`; the last line names `devices.json`. The token is printed masked; `--show-token` prints it in full. The QR code is removed at the end.
+3. **Run.** After the setup the gateway already runs. Read `docker compose logs -f`: the log shows `Web interface on http://localhost:8098`, the [web page](#web-interface) with the controls.
 
 4. **Home Assistant.** Its MQTT integration must use the same broker with discovery enabled and the `homeassistant` prefix. The device appears on its own.
 
@@ -51,7 +46,7 @@ Stop with `docker compose down`. Other commands run through the same one-off ser
 
 **On a server with Docker.** Copy the project together with `local/` to the server and run `sudo sh deploy/install.sh` there: the script moves the sources to `/opt/miocooker`, builds the image, installs the `miocooker.service` unit (Docker Compose under systemd) and starts it. To update, run the script again.
 
-Without Docker the package installs with `pip install .`; [deploy/miocooker.service](deploy/miocooker.service) is a systemd example. For systemd run `miocooker login` as a regular user in a separate directory, then install `config.toml` and `devices.json` into `/etc/miocooker/` owned by `root:miocooker` with mode `0640`. The gateway needs `devices.json` only; `login.json` with the account token does not have to be copied to the server.
+Without Docker the package installs with `pip install .`; [deploy/miocooker.service](deploy/miocooker.service) is a systemd example. The sign-in from the page works here too: the unit lets the gateway write to `/etc/miocooker`, where `login.json` and `devices.json` appear, so the directory has to belong to the user `miocooker`. When the sign-in is done another way, run `miocooker login` as a regular user in a separate directory, then install `config.toml` and `devices.json` into `/etc/miocooker/` owned by `root:miocooker` with mode `0640`. The gateway needs `devices.json` only; `login.json` with the account token does not have to be copied to the server.
 
 ## Home Assistant
 
@@ -77,9 +72,11 @@ The gateway serves one page with the cooker's state and its programs: **http://1
 
 A command from the page takes the same road as one from `cooker/command`: in turn with the other commands, and its result is published to `cooker/result`.
 
-By default the page is reachable from that machine only. To open it from a phone, set `host` in `[web]` to this computer's address on the home network, or to `0.0.0.0`, and open it by its IP address: names are refused as a protection against DNS rebinding. The page has neither a password nor encryption: anyone who reaches the port can start a program, so keep the port inside your home network. `enabled = false` switches the page off.
+**Setup without a token.** While the gateway has neither the address nor the token of the cooker — on the first start, or when the cooker was off during the sign-in — the page shows the setup instead of the controls: a QR code to sign in to Xiaomi Home, then the outcome of the search for the cooker and a button to try again. Commands are not accepted in this mode, and the gateway does not connect to MQTT.
 
-The HTTP API is what the page uses: `GET /api/state` returns the state and the programs, `POST /api/command` takes the body of a command as for `cooker/command`.
+By default the page is reachable from that machine only. To open it from a phone, set `host` in `[web]` to this computer's address on the home network, or to `0.0.0.0`, and open it by its IP address: names are refused as a protection against DNS rebinding. The page has neither a password nor encryption: anyone who reaches the port can start a program, and while no cooker is configured can sign the gateway in to their own Xiaomi account and bind it to their own cooker; so keep the port inside your home network. `enabled = false` switches the page off.
+
+The HTTP API is what the page uses: `GET /api/state` returns the state and the programs, `POST /api/command` takes the body of a command as for `cooker/command`. In the setup `GET /api/state` also carries a `setup` field (the phase, the cookers of the account without tokens, the text of an error), `GET /api/setup/code` is the PNG of the code and `POST /api/setup` with the body `{}` asks for another round; the two routes do not exist otherwise.
 
 ## MQTT
 
@@ -235,18 +232,19 @@ Environment variables override the TOML file and are read from `local/endpoints.
 
 The TOML settings are described in [config.example.toml](config.example.toml): `name`, `language` (`ru` or `en`), poll intervals, `allow_raw`, `[xiaomi]`, `[cooker]` (`sensor_offset` for sous-vide among its settings), `[mqtt]`, `[web]`.
 
-`[xiaomi]` names the two files `miocooker login` writes: `credentials` (the account sign-in, `login.json`) and `devices` (the cookers with their tokens, `devices.json`). Relative names count from the configuration file. A `[cooker]` section without `ip` and `token` takes the cooker from `devices.json`; with several cookers choose one with `did`. The cloud region is read from the redirect that follows the sign-in; there is nothing to configure.
+`[xiaomi]` names the two files the sign-in writes, whether it is `miocooker login` or the setup page: `credentials` (the account sign-in, `login.json`) and `devices` (the cookers with their tokens, `devices.json`). Relative names count from the configuration file. A `[cooker]` section without `ip` and `token` takes the cooker from `devices.json`; with several cookers choose one with `did`. The cloud region is read from the redirect that follows the sign-in; there is nothing to configure.
 
 `allow_raw = true` unlocks two things: starting an arbitrary hex profile and any miIO command through `{"action":"raw","method":…,"params":[…]}`. An invalid profile or command can change the cooker's settings, so both stay closed by default.
 
 ## Limitations
 
 - The cooker and the gateway must share an L2 segment: miIO uses UDP port 54321, hence `network_mode: host` in compose.
-- After `login` the model and MAC come from `devices.json`. With a token set by hand the gateway takes the MAC from the cooker's reply or from the ARP table. When the cooker is offline at startup the gateway exits with an error and is restarted, so setting the MAC is the safer choice.
+- After the sign-in the model and MAC come from `devices.json`. With a token set by hand the gateway takes the MAC from the cooker's reply or from the ARP table. When the cooker is offline at startup the gateway exits with an error and is restarted, so setting the MAC is the safer choice.
 - `local/login.json` and `local/devices.json` hold the tokens of the account and of the cookers. The `local/` directory is excluded from Git; do not copy these files anywhere others can read them.
-- The QR sign-in is the only step that needs the internet and the Xiaomi cloud. A repeated `miocooker login` reuses the saved `login.json` while Xiaomi accepts it and shows a QR code again otherwise.
+- The QR sign-in is the only step that needs the internet and the Xiaomi cloud. A repeated sign-in, from the command line or from the page, reuses the saved `login.json` while Xiaomi accepts it and shows a QR code again otherwise.
 - Commands on `cooker/command` run without confirmation. Allow publishing to that topic only to trusted clients through the broker's ACL.
-- The web page is protected only by listening on `127.0.0.1`. With `host = "0.0.0.0"` anyone who reaches the port can start a program: the page has no password and no encryption.
+- The web page is protected only by listening on `127.0.0.1`. With `host = "0.0.0.0"` anyone who reaches the port can start a program: the page has no password and no encryption. While no cooker is configured, the same person can sign the gateway in to their own Xiaomi account from the page.
+- The gateway starts again once the page has found the cooker, so it needs a restart policy: `restart: unless-stopped` in Compose (already in `docker-compose.yml`) or `Restart=always` in a systemd unit.
 - A busy cooker often does not answer `miio.info`. The gateway copes: the model comes from the configuration, the MAC from the configuration or the ARP table, and `miio.info` is retried every 10 minutes until it succeeds.
 - The temperature is the reading of the bottom sensor as the cooker reports it with its state. Yoghurt and sous-vide record none of it into the history, so `temp-history` is empty during a sous-vide: read `temperature` in the state instead.
 - Custom temperature curves are not supported; a profile taken from the app can be sent as `profile_hex`, [sous-vide](#sous-vide) keeps a constant temperature, and a start can be [put off](#delayed-start). The duration of a factory program is changed the way Mi Home changes it: two time bytes in the header are rewritten and the checksum is computed again. For sous-vide this is verified on the device (three minutes, stopped by itself); for factory programs it is not: start a program with another duration and compare the time on the display. The checksum is now always computed again before sending: two factory profiles (`refan`, `sweet_rice`) carry a wrong one in the source data.

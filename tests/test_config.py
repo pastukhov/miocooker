@@ -205,6 +205,9 @@ def test_choosing_among_several_cookers(tmp_path):
   chosen = ACCOUNT_ONLY.replace("[mqtt]", '[cooker]\ndid = "100000002"\n[mqtt]')
   config = load_config(stored(tmp_path, [cooker(), second], chosen))
   assert (config.cooker_ip, config.cooker_token) == ("192.0.2.11", "a" * 32)
+  # The choice travels with the configuration: the page looks for that cooker alone.
+  assert config.cooker_did == "100000002"
+  assert load_config(stored(tmp_path, [cooker()])).cooker_did is None
   with pytest.raises(ValueError, match="No cooker with did 42 in the device store"):
     load_config(stored(tmp_path, [cooker()], ACCOUNT_ONLY.replace("[mqtt]", '[cooker]\ndid = "42"\n[mqtt]')))
   with pytest.raises(ValueError, match="cooker.did must be a device id"):

@@ -42,8 +42,15 @@ def view(bridge, config) -> dict:
   """Everything the page needs: identity, reachability, state and the programs.
 
   The constant-temperature hold comes after the built-in programs as one more
-  choice, with its own limits.
+  choice, with its own limits. While no cooker is configured the page shows
+  the sign-in to Xiaomi Home instead, and nothing else is known yet.
   """
+  if bridge.setup is not None:
+    return {
+      "name": config.name, "language": config.language, "model": None,
+      "reachable": None, "state": None, "programs": [], "hold_running": None,
+      "setup": bridge.setup.view(),
+    }
   language = "ru" if config.language == "ru" else "en"
   russian = language == "ru"
   group = profiles.group_for_model(bridge.cooker.model)
@@ -149,6 +156,9 @@ def create_app(bridge, broker, config) -> web.Application:
       raise web.HTTPForbidden()
     if request.content_type != "application/json":
       raise web.HTTPUnsupportedMediaType()
+    if bridge.setup is not None:
+      # No cooker to command yet: the page is signing in to find one.
+      return web.json_response({"status": "setup"}, status=503)
     try:
       values = await request.json()
       if not isinstance(values, dict) or values.get("action") not in ACTIONS:
@@ -200,8 +210,32 @@ def create_app(bridge, broker, config) -> web.Application:
       )
     return web.json_response({"status": "failed", "error": result["error"]}, status=502)
 
+  async def setup_code(request):
+    """The QR code on offer; it changes whenever the account service issues a new one."""
+    png = bridge.setup.code
+    if png is None:
+      raise web.HTTPNotFound()
+    return web.Response(body=png, content_type="image/png")
+
+  async def setup_retry(request):
+    """Ask for another round of the sign-in; only the page served here may."""
+    if request.headers.get("Origin") != f"http://{request.host}":
+      raise web.HTTPForbidden()
+    if request.content_type != "application/json":
+      raise web.HTTPUnsupportedMediaType()
+    try:
+      values = await request.json()
+    except ValueError:
+      values = None
+    if values != {}:
+      return web.json_response({"status": "invalid_command"}, status=400)
+    bridge.setup.retry()
+    return web.Response(
+      text=compact({"status": "ok", "setup": bridge.setup.view()}), content_type="application/json",
+    )
+
   app[RUNNING] = running
-  app.add_routes([
+  routes = [
     web.get("/", asset("index.html", "text/html")),
     web.get("/app.js", asset("app.js", "text/javascript")),
     web.get("/style.css", asset("style.css", "text/css")),
@@ -209,7 +243,11 @@ def create_app(bridge, broker, config) -> web.Application:
     web.get("/golos-text-latin.woff2", asset("golos-text-latin.woff2", "font/woff2")),
     web.get("/api/state", state),
     web.post("/api/command", command),
-  ])
+  ]
+  if bridge.setup is not None:
+    # The sign-in exists only while no cooker is configured.
+    routes += [web.get("/api/setup/code", setup_code), web.post("/api/setup", setup_retry)]
+  app.add_routes(routes)
   return app
 
 

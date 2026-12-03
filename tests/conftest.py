@@ -317,13 +317,16 @@ class StubBroker:
 BRIDGE_TOKEN = "0123456789abcdef0123456789abcdef"
 
 
-def make_bridge(**options):
-  """A bridge over the stub cooker and broker; options override configuration values."""
+def make_bridge(*, setup: bool = False, **options):
+  """A bridge over the stub cooker and broker; options override configuration values.
+
+  `setup` builds the bridge without a cooker, as it starts when none is configured.
+  """
   values = {
     "cooker_ip": "192.0.2.10", "cooker_token": BRIDGE_TOKEN, "cooker_model": None,
     "cooker_mac": None, "name": "Мультиварка", "language": "ru", "poll_interval": 10.0,
     "idle_poll_interval": 30.0,
   }
   values.update(options)
-  bridge = Bridge(Config(**values), StubCooker())
+  bridge = Bridge(Config(**values), None if setup else StubCooker())
   return bridge, bridge.cooker, StubBroker()

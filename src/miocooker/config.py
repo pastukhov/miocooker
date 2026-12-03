@@ -58,7 +58,8 @@ class Config:
   """Validated settings.
 
   `cooker_ip` and `cooker_token` stay None while no cooker is configured, so
-  `miocooker login` can run before the first cooker is known.
+  `miocooker login` can run before the first cooker is known. `cooker_did`
+  names the cooker to serve when the account holds several.
   """
   cooker_ip: str | None
   cooker_token: str | None = field(repr=False)
@@ -66,6 +67,7 @@ class Config:
   cooker_mac: str | None
   name: str
   language: str
+  cooker_did: str | None = None
   poll_interval: float = 10.0
   idle_poll_interval: float = 30.0
   request_timeout: float = 5.0
@@ -201,6 +203,7 @@ def cooker_connection(cooker: dict, devices: Path | None) -> dict:
   return {
     "cooker_ip": str(address) if address else None,
     "cooker_token": token.lower() if token else None,
+    "cooker_did": did,
     "cooker_model": model,
     "cooker_mac": normalize_mac(mac),
     "sensor_offset": number(cooker, "sensor_offset", SENSOR_OFFSET, -10, 20, integer=True, label="cooker.sensor_offset"),

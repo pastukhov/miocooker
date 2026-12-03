@@ -13,12 +13,13 @@ services:
     environment:
       TZ: ${TZ:-Europe/Moscow}
     volumes:
-      # Read-only: the gateway needs the configuration and the device store
-      # with the cooker tokens, nothing more.
-      - ./local:/config:ro
+      # Read and write: the page signs in to Xiaomi Home when no cooker is
+      # configured, and saves login.json and devices.json next to the config.
+      - ./local:/config
     user: "${UID:-1000}:${GID:-1000}"
 
-  # One-off commands that write into local/, above all the Xiaomi sign-in:
+  # One-off commands, above all the Xiaomi sign-in for those who prefer the
+  # command line to the page:
   #   docker compose run --rm tools login
   # The profile keeps this service out of `docker compose up`.
   tools:

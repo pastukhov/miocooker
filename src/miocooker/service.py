@@ -14,6 +14,7 @@ from .cooker import Cooker, CookerStatus
 from .home_assistant import discovery
 from .mqtt import Broker, PublishError
 from .protocol import MiioError, arp_mac, normalize_mac
+from .setup import Setup
 from .state import changed, current_temperature, state_payload
 from .web import serve
 
@@ -22,14 +23,21 @@ LOG = logging.getLogger(__name__)
 FAILURES_BEFORE_OFFLINE = 3
 COMMAND_MAX_AGE = 30.0
 INFO_RETRY_INTERVAL = 600.0
+SETUP_GRACE = 4.0  # seconds the page keeps saying what was found before the gateway starts again
+
+
+class Restart(Exception):
+  """Ends the bridge so that it starts again: the sign-in from the page found a cooker."""
 
 
 class Bridge:
-  """One cooker served on one MQTT connection."""
+  """One cooker served on one MQTT connection, or the page that signs in to find one."""
 
-  def __init__(self, config: Config, cooker: Cooker):
+  def __init__(self, config: Config, cooker: Cooker | None):
     self.config = config
     self.cooker = cooker
+    # Without a cooker the page offers the sign-in to Xiaomi Home instead of controls.
+    self.setup = None if cooker is not None else Setup(config)
     self.topics = Topics(f"{config.prefix}cooker", config.discovery_prefix)
     self._previous = None
     self._latest = None
@@ -138,7 +146,13 @@ class Bridge:
     return "miocooker_" + (mac or self.config.cooker_ip)
 
   async def run(self) -> bool:
-    """Connect to MQTT, announce the device and serve until cancelled."""
+    """Connect to MQTT, announce the device and serve until cancelled.
+
+    Without a cooker: serve the page for the sign-in and end once it found one,
+    so that the gateway starts again with it.
+    """
+    if self.cooker is None:
+      return await self._setup()
     self._device_id = await self._identify()
     self._discovery = self._discovery_message()
     broker = Broker(self.config, self.topics, self._discovery)
@@ -154,6 +168,24 @@ class Bridge:
     finally:
       self.cooker.close()
       await broker.stop()
+
+  async def _setup(self) -> bool:
+    """Serve the page and sign in from it; end as soon as a cooker was found."""
+    LOG.info("No cooker configured: sign in from the web page")
+    try:
+      async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(self._sign_in())
+        if self.config.web_enabled:
+          tasks.create_task(serve(self, None, self.config))
+    except* Restart:
+      pass  # the page has been told; the restart policy of the gateway brings it up with the cooker
+    return True
+
+  async def _sign_in(self) -> None:
+    record = await self.setup.rounds()
+    await asyncio.sleep(SETUP_GRACE)
+    LOG.info("Cooker saved as %s; starting again", record.get("name"))
+    raise Restart
 
   def _interval(self, status: CookerStatus) -> float:
     """Idle cookers change slowly, so they are polled less often."""

@@ -225,9 +225,12 @@ def cooker_from_config(config) -> Cooker:
   Xiaomi account; every command that talks to the cooker needs them.
   """
   if not config.cooker_token:
-    raise ValueError("No cooker token: run `miocooker login` or set cooker.token")
+    raise ValueError("No cooker token: run `miocooker login`, open the web page or set cooker.token")
   if not config.cooker_ip:
-    raise ValueError("No cooker address: set cooker.ip, or run `miocooker login` with the cooker on")
+    raise ValueError(
+      "No cooker address: set cooker.ip, or sign in again with the cooker on "
+      "(`miocooker login` or the web page)"
+    )
   return Cooker(
     config.cooker_ip, config.cooker_token, model=config.cooker_model,
     timeout=config.request_timeout, retries=config.retries,

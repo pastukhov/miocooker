@@ -8,14 +8,16 @@ retries = 2
 # Raw profiles and arbitrary miIO commands over MQTT and the CLI.
 allow_raw = false
 
-# Written by `miocooker login`; relative names count from this file.
+# Written by `miocooker login`, or by the page while no cooker is configured;
+# relative names count from this file.
 [xiaomi]
 credentials = "login.json"    # Xiaomi account sign-in, only needed to log in
 devices = "devices.json"      # The cookers of the account with their tokens
 
 [cooker]
-# Nothing else is needed after `miocooker login`: the address, token, model
-# and MAC come from devices.json. With several cookers choose one by its id:
+# Nothing else is needed after the sign-in, from the page or `miocooker login`:
+# the address, token, model and MAC come from devices.json. With several
+# cookers choose one by its id:
 # did = "100000001"
 
 # Or use a token you already have; devices.json is then not read.
@@ -33,13 +35,17 @@ sensor_offset = 3
 
 [web]
 # A page with the state and the programs, http://127.0.0.1:8098 on the machine
-# running the bridge.
+# running the bridge. Without a token the page shows a QR code to sign in to
+# Xiaomi Home; the gateway then exits and needs a restart policy to come back
+# with the cooker found (restart: unless-stopped in Compose, Restart=always
+# in systemd).
 enabled = true
 host = "127.0.0.1"
 port = 8098
 # To open it from a phone, name the address of this machine on the home network
 # here (or 0.0.0.0 for all of them). The page has no password and is not
-# encrypted: anyone who reaches the port can start a program.
+# encrypted: anyone who reaches the port can start a program, and while no
+# cooker is configured can sign the gateway in to their own Xiaomi account.
 # host = "0.0.0.0"
 
 [mqtt]

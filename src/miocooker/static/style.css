@@ -102,6 +102,14 @@ h1 { font-size: 1.5rem; font-weight: 600; letter-spacing: -.01em; line-height: 1
 .control { width: min(100%, 24rem); margin: 1.25rem auto 0; }
 .control h2 { font-size: 1.125rem; font-weight: 600; margin-bottom: .4rem; }
 .fields { border-bottom: 1px solid var(--line); }
+/* The sign-in that stands in for the controls while no cooker is configured. */
+.setup { border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); padding: .85rem 0 1.1rem; text-align: center; }
+.setup img {
+  display: block; width: min(100%, 16.5rem); aspect-ratio: 1; margin: .9rem auto 0;
+  background: #fff; border-radius: .75rem; padding: .6rem;
+}
+.setup .field-note { margin-top: .9rem; }
+.setup .action { margin-top: .8rem; }
 .field {
   display: grid; grid-template-columns: 8.75rem minmax(0, 1fr); align-items: center;
   column-gap: 1rem; row-gap: .2rem; padding: .85rem 0; border-top: 1px solid var(--line);

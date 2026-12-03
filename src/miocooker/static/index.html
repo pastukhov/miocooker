@@ -32,7 +32,13 @@
 
     <section class="control" aria-labelledby="control-title">
       <h2 id="control-title">Управление</h2>
-      <div class="fields">
+      <div class="setup" id="setup" hidden>
+        <p class="field-label" id="setup-label">Вход в Xiaomi Home</p>
+        <img id="setup-code" alt="QR-код для входа" width="264" height="264" hidden>
+        <p id="setup-status" class="field-note" role="status" aria-live="polite"></p>
+        <p class="action" hidden><button type="button" id="setup-retry" class="button primary">Повторить</button></p>
+      </div>
+      <div class="fields" id="fields">
         <div class="field">
           <label class="field-label" id="program-label" for="program">Программа</label>
           <span class="pick">

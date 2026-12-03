@@ -89,6 +89,12 @@ async def run(args, config: Config | None) -> bool:
       if not records:
         raise ValueError("No chunmi.cooker device in this Xiaomi account")
       return True
+    if args.command == "mqtt" and config.cooker_ip is None and config.web_enabled:
+      # No cooker to serve yet: the page signs in to Xiaomi Home, and the gateway
+      # starts again with the cooker it finds.
+      from .service import Bridge
+
+      return await Bridge(config, None).run()
     cooker = cooker_from_config(config)
     try:
       if args.command == "mqtt":

@@ -29,10 +29,19 @@
         timeout: "шлюз не ответил за минуту", rejected: "шлюз отклонил запрос",
         network: "шлюз не отвечает", duration: "длительность вне пределов программы",
         temperature: "температура вне пределов", delay: "отложенный старт не меньше минуты",
-        day: "задержка и программа вместе дольше суток",
+        day: "задержка и программа вместе дольше суток", setup: "сначала войдите в аккаунт Xiaomi",
       },
       whileCooking: "Чтобы запустить другую программу, сначала остановите эту.",
       whileAway: "Проверьте, что мультиварка включена и подключена к сети.",
+      setup: "Настройка", setupTitle: "Вход в Xiaomi Home", setupCode: "QR-код для входа",
+      asking: "Запрашиваю код…", scan: "Отсканируйте код в приложении Xiaomi Home на телефоне. Код обновляется сам.",
+      checking: "Вход выполнен. Ищу мультиварку в сети…",
+      saved: (name) => `Мультиварка «${name}» найдена. Шлюз перезапускается…`,
+      expired: "Код не был отсканирован за пять минут.", again: "Показать код ещё раз",
+      silent: (names) => `${names}: не отозвалась в сети. Включите мультиварку и повторите.`,
+      none: "В этом аккаунте нет мультиварки, которую шлюз умеет обслуживать.",
+      several: (list) => `Найдено несколько мультиварок: ${list}. Укажите одну в config.toml (cooker.did) и перезапустите шлюз.`,
+      retry: "Повторить",
     },
     en: {
       left: "left to cook", startIn: "until start", keeping: "keeping warm", bottom: "bottom temperature",
@@ -53,10 +62,19 @@
         timeout: "the gateway did not answer within a minute", rejected: "the gateway rejected the request",
         network: "the gateway is not answering", duration: "a duration the program does not allow",
         temperature: "a temperature the cooker does not hold", delay: "a later start of at least one minute",
-        day: "the delay and the program together are longer than a day",
+        day: "the delay and the program together are longer than a day", setup: "sign in to Xiaomi Home first",
       },
       whileCooking: "Stop the running program before starting another one.",
       whileAway: "Check that the cooker is plugged in and connected to the network.",
+      setup: "Setup", setupTitle: "Sign in to Xiaomi Home", setupCode: "QR code to sign in",
+      asking: "Asking for a code…", scan: "Scan the code with the Xiaomi Home app on your phone. It is replaced by itself.",
+      checking: "Signed in. Looking for the cooker on the network…",
+      saved: (name) => `Cooker «${name}» found. The gateway is restarting…`,
+      expired: "The code was not scanned within five minutes.", again: "Show the code again",
+      silent: (names) => `${names}: no answer on the network. Turn the cooker on and try again.`,
+      none: "This account has no cooker the gateway can serve.",
+      several: (list) => `Several cookers were found: ${list}. Name one in config.toml (cooker.did) and restart the gateway.`,
+      retry: "Try again",
     },
   };
   const POLL_SECONDS = 3;
@@ -72,6 +90,9 @@
   const heatField = byId("temperature-field"), heatFixed = byId("temperature-fixed"), heatAmount = byId("temperature-amount");
   const heat = byId("temperature");
   const delayField = byId("delay-field"), delay = byId("delay"), delayNote = byId("delay-note");
+  const controlTitle = byId("control-title"), fields = byId("fields");
+  const setupBlock = byId("setup"), setupCode = byId("setup-code"), setupStatus = byId("setup-status");
+  const setupRetry = byId("setup-retry");
   const blocked = byId("blocked");
 
   let view = { language: "ru", programs: [], state: null, reachable: null, hold_running: null };
@@ -162,13 +183,58 @@
     built = view.language;
   }
 
+  // The sign-in shown while no cooker is configured: a QR code until it is scanned, then what
+  // became of the search. It stays as it last was while the gateway restarts with the cooker found.
+  function renderSetup(setup) {
+    document.documentElement.lang = view.language;
+    set(controlTitle, t.setup);  // as the heading says; the sign-in itself is named under it
+    if (setupCode.alt !== t.setupCode) setupCode.alt = t.setupCode;
+    const offered = setup.code > 0;
+    setupCode.hidden = !offered;
+    if (offered) {
+      // Each new code is another image; the number spares reloading the one on show.
+      if (setupCode.dataset.code !== String(setup.code)) {
+        setupCode.dataset.code = String(setup.code);
+        setupCode.src = `/api/setup/code?v=${setup.code}`;
+      }
+    } else {
+      delete setupCode.dataset.code;
+    }
+    const named = (cooker) => cooker.name || cooker.model || "";
+    const silent = setup.cookers.filter((cooker) => cooker.supported && !cooker.found).map(named);
+    const found = setup.cookers.filter((cooker) => cooker.found);
+    let status, again = false, retry = false;
+    switch (setup.phase) {
+      case "waiting": status = offered ? t.scan : t.asking; break;
+      case "checking": status = t.checking; break;
+      case "saved": status = t.saved(found.map(named).join(", ")); break;
+      case "expired": status = t.expired; again = true; break;
+      case "off-line":
+        // Supported cookers that kept silent can be switched on and looked for again.
+        status = silent.length ? t.silent(silent.join(", ")) : t.none;
+        retry = silent.length > 0;
+        break;
+      case "several":
+        status = t.several(found.map((cooker) => `${named(cooker)} (did ${cooker.did})`).join(", "));
+        break;
+      default: status = t.failure(setup.error); retry = true;
+    }
+    set(setupStatus, status);
+    // The row with the button goes with it, so that no gap is left under the status.
+    setupRetry.parentElement.hidden = !(again || retry);
+    set(setupRetry, again ? t.again : t.retry);
+  }
+
   function render() {
     const state = view.state;
     const away = view.reachable === false || lost;
+    const setup = view.setup || null;
     const cooking = !!(state && state.cooking);
-    const current = away ? { text: "", hint: "", heat: "away" } : state ? reading(state) : { text: "", hint: "", heat: "pending" };
+    const current = away ? { text: "", hint: "", heat: "away" }
+      : setup ? { text: "—", hint: "", heat: "idle" }
+      : state ? reading(state) : { text: "", hint: "", heat: "pending" };
     dial.dataset.heat = current.heat;
-    set(mode, lost ? t.noBridge : away ? t.away : state ? state.mode_label : t.noData);
+    set(mode, lost ? t.noBridge : away ? t.away : setup ? t.setup : state ? state.mode_label : t.noData);
     // The ring fills as the program proceeds and is whole while keeping warm.
     let done = 0;
     if (state && state.keep_warm) done = 1;
@@ -178,6 +244,21 @@
     progress.style.strokeDashoffset = (done <= 0 ? RING + 6 : RING * (1 - done)).toFixed(1);
     showValue(away || !state || !current.text ? "—" : current.text);
     set(hint, away || !state ? "" : current.hint);
+
+    // While no cooker is configured the column carries the sign-in instead of the controls.
+    setupBlock.hidden = !setup;
+    fields.hidden = !!setup;
+    if (setup) {
+      set(facts, "");
+      blocked.hidden = true;
+      stop.hidden = true;
+      start.hidden = true;
+      set(message, "");
+      if (!lost) renderSetup(setup);
+      return;
+    }
+    start.hidden = false;
+    set(controlTitle, t.control);
 
     const holding = cooking && !!view.hold_running;
     const sousVide = view.programs.find((program) => program.id === "hold");
@@ -355,6 +436,24 @@
     );
   });
   stop.addEventListener("click", () => send({ action: "stop" }, t.stopped));
+  setupRetry.addEventListener("click", async () => {
+    setupRetry.disabled = true;
+    try {
+      const response = await fetch("/api/setup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: "{}",
+      });
+      const body = await response.json().catch(() => null);
+      if (response.ok && body && body.setup) {
+        view.setup = body.setup;
+        render();
+      }
+    } catch (error) {
+      // The next poll brings the state all the same.
+    }
+    setupRetry.disabled = false;
+  });
 
   async function poll() {
     try {
@@ -363,13 +462,15 @@
       view = await response.json();
       lost = false;
       t = TEXT[view.language] || TEXT.ru;
-      if (built !== view.language) buildPrograms();
+      // While the sign-in is shown there are no programs to list; they come with the cooker.
+      if (built !== view.language && !view.setup) buildPrograms();
       set(byId("name"), view.name);
       document.title = view.name;
     } catch (error) {
       lost = true;
     }
-    set(link, lost ? t.noBridge : view.reachable === false ? t.away : view.state ? t.online : t.connecting);
+    set(link, lost ? t.noBridge : view.setup ? t.setup
+      : view.reachable === false ? t.away : view.state ? t.online : t.connecting);
     render();
     setTimeout(poll, POLL_SECONDS * 1000);
   }

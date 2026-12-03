@@ -110,7 +110,12 @@ request formats of the projects named above. It was exercised against a local
 emulation of the Xiaomi services in the tests and, on 2026-12-03, once against
 the live services: the QR code was scanned, the device list read and the
 cooker's token checked on the LAN. The replacing of an expired QR code was
-exercised against the emulation only. The web interface was exercised in a browser
+exercised against the emulation only, and so was the sign-in from the web page
+(src/miocooker/setup.py: the QR code shown on the page, the search for the
+cooker and the saving of its token), in a browser over a gateway in setup mode
+with the emulated services; the gateway's coming back with the cooker found,
+which rests on the restart policy of Docker or systemd, was not exercised on a
+real installation. The web interface was exercised in a browser
 against a bridge over a stub cooker only: start and stop were sent to the
 device from a script over the client, not from the page. Starting a built-in
 program with another duration follows the plugin's own way of setting the time

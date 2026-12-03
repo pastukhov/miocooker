@@ -16,6 +16,7 @@ from miocooker import service
 from miocooker import web as interface
 from miocooker.cooker import CookerStatus
 from conftest import HOLD_RUNNING, RUNNING, StubCooker, make_bridge
+from fake_xiaomi import PNG
 
 GROUP = profiles.group_for_model(None)
 PROGRAMS = list(profiles.PROFILES[GROUP])
@@ -58,6 +59,8 @@ async def test_page_and_assets(panel):
   assert 'id="temperature-field" hidden' in page and 'id="temperature" inputmode="numeric"' in page
   # So has a later start, shown only for the programs the cooker schedules.
   assert 'id="delay-field" hidden' in page and 'id="delay" inputmode="numeric"' in page
+  # The sign-in of a first start stands in for the controls until a cooker is found.
+  assert 'id="setup" hidden' in page and '<img id="setup-code"' in page
   assert ".coil .winding path" in await (await panel.client.get("/style.css")).text()
   for name, kind in (
     ("app.js", "text/javascript"), ("style.css", "text/css"),
@@ -67,8 +70,11 @@ async def test_page_and_assets(panel):
     assert (response.status, response.content_type) == (200, kind), name
     assert len(await response.read()) > 1000
   # Only the files of the page leave the package.
-  for path in ("/Golos-Text-OFL.txt", "/data/profiles.json", "/config.toml", "/../pyproject.toml"):
+  for path in ("/Golos-Text-OFL.txt", "/data/profiles.json", "/config.toml", "/../pyproject.toml",
+               "/api/setup/code"):
     assert (await panel.client.get(path)).status == 404, path
+  # The sign-in is served only while no cooker is configured.
+  assert (await panel.client.post("/api/setup", json={}, headers=panel.headers)).status == 404
 
 
 async def test_state(panel):
@@ -417,3 +423,64 @@ async def test_the_bridge_serves_the_page_only_when_enabled(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
       await running
   assert len(started) == 1  # only the enabled bridge started serving
+
+
+@pytest.fixture
+async def setup_panel(tmp_path, fake_endpoints, fake_xiaomi, rice_cooker, lan):
+  """The interface over a bridge that has no cooker and signs in from the page."""
+  fake_xiaomi.devices[1]["localip"] = "127.0.0.1"
+  bridge, _, broker = make_bridge(
+    setup=True, web_port=free_port(), xiaomi_credentials=tmp_path / "login.json",
+    xiaomi_devices=tmp_path / "devices.json",
+  )
+  client = TestClient(TestServer(interface.create_app(bridge, broker, bridge.config), port=bridge.config.web_port))
+  await client.start_server()
+  yield SimpleNamespace(client=client, bridge=bridge, headers=origin(client.port))
+  await client.close()
+
+
+async def test_the_page_signs_in(setup_panel, fake_xiaomi):
+  panel = setup_panel
+  view = await (await panel.client.get("/api/state")).json()
+  # No cooker yet: the page gets the sign-in and nothing to control.
+  assert view["setup"] == {"phase": "idle", "cookers": [], "error": "", "code": 0}
+  assert (view["state"], view["programs"], view["model"]) == (None, [], None)
+  assert (await panel.client.get("/api/setup/code")).status == 404  # nothing on offer yet
+  # A round starts, and its first code is on offer until the long poll answers.
+  release = asyncio.Event()
+
+  async def on_poll():
+    await release.wait()
+
+  fake_xiaomi.on_poll = on_poll
+  round_ = asyncio.create_task(panel.bridge.setup.round())
+  for _ in range(500):
+    if panel.bridge.setup.code is not None:
+      break
+    await asyncio.sleep(0.01)
+  response = await panel.client.get("/api/setup/code")
+  assert (response.status, response.content_type, await response.read()) == (200, "image/png", PNG)
+  assert response.headers["Cache-Control"] == "no-store"
+  assert response.headers["Cross-Origin-Resource-Policy"] == "same-origin"
+  view = await (await panel.client.get("/api/state")).json()
+  assert (view["setup"]["phase"], view["setup"]["code"]) == ("waiting", 1)
+  # Only the page itself asks for another round, and asks for nothing else.
+  assert (await panel.client.post("/api/setup", json={})).status == 403
+  foreign = {**panel.headers, "Origin": "http://evil.example"}
+  assert (await panel.client.post("/api/setup", json={}, headers=foreign)).status == 403
+  plain = {**panel.headers, "Content-Type": "text/plain"}
+  assert (await panel.client.post("/api/setup", data="{}", headers=plain)).status == 415
+  assert (await panel.client.post("/api/setup", json={"action": "start"}, headers=panel.headers)).status == 400
+  # While the round runs the request changes nothing.
+  response = await panel.client.post("/api/setup", json={}, headers=panel.headers)
+  assert (response.status, (await response.json())["setup"]["phase"]) == (200, "waiting")
+  # There is no cooker to command yet.
+  response = await panel.client.post("/api/command", json={"action": "stop"}, headers=panel.headers)
+  assert (response.status, await response.json()) == (503, {"status": "setup"})
+  release.set()
+  assert (await asyncio.wait_for(round_, 10))["did"] == "2"
+  assert (await panel.client.get("/api/setup/code")).status == 404
+  view = await (await panel.client.get("/api/state")).json()
+  assert (view["setup"]["phase"], view["setup"]["cookers"][0]["name"]) == ("saved", "Рисоварка")
+  response = await panel.client.post("/api/setup", json={}, headers=panel.headers)
+  assert (await response.json())["setup"]["phase"] == "saved"
