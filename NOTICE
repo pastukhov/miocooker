@@ -77,12 +77,16 @@ reads the flag of byte 2 that says whether a program may end in the cooker
 keeping the dish warm, and sets or clears the top bit of byte 10, which the
 same plugin reads and writes for its switch "Automatically keep warm"
 (isCanSetAutoKeepWarm and setCanAutoKeepWarm of CMCookProfile); that plugin
-stores the minute of the ready time under the same bit, as told above. For
-programs started at the cooker's own panel the plugin keeps the choice with a
+stores the minute of the ready time under the same bit, as told above. The plugin takes the
+choice of the rice programs and of the favorite recipe from the fourth hexadecimal
+digit of the cooker's `setting` property, and stores a change of its switch with a
 command of its own (set_menu), which this package does not send. These are
 protocol facts read in the proprietary software named above; none of its code
-is part of this package. Setting and clearing the bit were not exercised on
-the device.
+is part of this package. On 2026-12-04 both were exercised on the device named
+below: a quick rice program sent with the bit cleared ended without keep-warm, a
+ten-minute cooking program sent with the bit set went into keep-warm, and the
+cooker stored the cleared choice for the quick rice program by itself (that
+digit of `setting` went from f to d).
 
 src/miocooker/data/profiles.json holds the factory cooking menus of
 chunmi.cooker.press1, press2 and normal1-normal5 devices as hex profiles.
