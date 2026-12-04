@@ -131,9 +131,13 @@ async def run(args, config: Config | None) -> bool:
         await cooker.stop()
         LOG.info("Cooking stopped")
       elif args.command == "hold":
-        # The water is what is asked for; the sensor reads a little above it.
-        await cooker.hold(args.temperature + config.sensor_offset, args.minutes)
-        LOG.info("Keeping the water at %s °C for %s minutes", args.temperature, args.minutes)
+        # The water is what is asked for; the sensor reads below it in a hold.
+        low, high = config.water_targets
+        if not low <= args.temperature <= high:
+          raise ValueError(f"The water temperature must be from {low} to {high} °C")
+        band = config.hold_band(args.temperature)
+        await cooker.hold(band, args.minutes)
+        LOG.info("Keeping the water at %s °C for %s minutes (bottom sensor %s °C)", args.temperature, args.minutes, band)
       elif args.command == "raw":
         if not config.allow_raw:
           raise ValueError("raw commands are disabled; set allow_raw = true")

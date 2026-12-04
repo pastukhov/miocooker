@@ -103,9 +103,9 @@ async def test_hold_command():
   bridge, cooker, broker = make_bridge()
   result = await bridge._execute(broker, b'{"action":"hold","temperature":60,"minutes":90}')
   assert (result["ok"], result["action"], result["temperature"], result["minutes"]) == (True, "hold", 60, 90)
-  # The sensor is held above the water, which reads lower.
-  assert (result["sensor_target"], cooker.calls[0]) == (63, ("hold", 63, 90))
-  assert result["profile"] == profiles.hold_profile("MODEL_NORMAL_GROUP1", 63, 90)
+  # The sensor is held below the water, which reads higher.
+  assert (result["sensor_target"], cooker.calls[0]) == (54, ("hold", 54, 90))
+  assert result["profile"] == profiles.hold_profile("MODEL_NORMAL_GROUP1", 54, 90)
   assert bridge.hold == {"temperature": 60, "minutes": 90}
   # While the cooker runs the hold the state names its target; once idle, it is forgotten.
   cooker.value = CookerStatus.from_values(HOLD_RUNNING)
@@ -114,8 +114,8 @@ async def test_hold_command():
   cooker.value = CookerStatus.from_values(RUNNING)  # a program started at the panel
   state = await bridge._publish_state(broker, cooker.value)
   assert state["target"] is None and bridge.hold is None
-  # A hold with another offset of the sensor.
-  bridge, cooker, broker = make_bridge(sensor_offset=0)
+  # A hold without the correction of the sensor.
+  bridge, cooker, broker = make_bridge(sensor_slope=1, sensor_intercept=0)
   result = await bridge._execute(broker, b'{"action":"hold","temperature":60,"minutes":90}')
   assert cooker.calls[0] == ("hold", 60, 90) and result["sensor_target"] == 60
 
@@ -130,9 +130,10 @@ async def test_hold_needs_whole_numbers_in_range():
     result = await bridge._execute(broker, payload)
     assert (result["ok"], "whole-number" in result["error"]) == (False, True), payload
   assert cooker.calls == []
-  # The range is the cooker client's to check.
-  result = await bridge._execute(broker, b'{"action":"hold","temperature":20,"minutes":90}')
-  assert result["ok"] is False and "30 to 85" in result["error"]
+  # The water's range is the bridge's to check, the time's the cooker client's.
+  for payload in (b'{"action":"hold","temperature":31,"minutes":90}', b'{"action":"hold","temperature":98,"minutes":90}'):
+    result = await bridge._execute(broker, payload)
+    assert result["ok"] is False and "32 to 97" in result["error"], payload
   result = await bridge._execute(broker, b'{"action":"hold","temperature":60,"minutes":2000}')
   assert result["ok"] is False and "1 to 720" in result["error"]
   assert bridge.hold is None and cooker.calls == []

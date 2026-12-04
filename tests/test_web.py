@@ -82,10 +82,11 @@ async def test_state(panel):
   assert (view["name"], view["language"], view["model"]) == ("Мультиварка", "ru", None)
   assert (view["reachable"], view["state"]) == (None, None)
   assert [program["id"] for program in view["programs"]] == PROGRAMS + ["hold"]
-  # The constant-temperature hold is the last choice, with what it takes.
+  # The constant-temperature hold is the last choice, with what it takes: the water from 32 to 97 °C
+  # is the sensor's own range through the correction.
   assert view["programs"][-1] == {
     "id": "hold", "name": "Су-вид", "description": "Держит воду при заданной температуре заданное время",
-    "minutes": 60, "temperature_min": 27, "temperature_max": 82, "minutes_min": 1, "minutes_max": 720,
+    "minutes": 60, "temperature_min": 32, "temperature_max": 97, "minutes_min": 1, "minutes_max": 720,
   }
   assert view["hold_running"] is None
   # The times come from the profile header; a fixed program offers no range.
@@ -210,13 +211,13 @@ async def test_a_hold_from_the_page(panel):
   url, headers = "/api/command", panel.headers
   response = await panel.client.post(url, json={"action": "hold", "temperature": 60, "minutes": 90}, headers=headers)
   assert (response.status, (await response.json())["status"]) == (200, "ok")
-  # The bridge holds the sensor above the water.
-  assert panel.cooker.calls[0] == ("hold", 63, 90)
+  # The bridge holds the sensor below the water.
+  assert panel.cooker.calls[0] == ("hold", 54, 90)
   assert panel.bridge.hold == {"temperature": 60, "minutes": 90}
   view = await (await panel.client.get("/api/state")).json()
   assert view["hold_running"] == {"temperature": 60, "minutes": 90}
   panel.cooker.calls.clear()
-  low, high = profiles.HOLD_TARGETS
+  low, high = panel.bridge.config.water_targets
   for command in (
     {"action": "hold"},
     {"action": "hold", "temperature": 60},
@@ -224,14 +225,34 @@ async def test_a_hold_from_the_page(panel):
     {"action": "hold", "temperature": "60", "minutes": 90},
     {"action": "hold", "temperature": 60.0, "minutes": 90},
     {"action": "hold", "temperature": True, "minutes": 90},
-    {"action": "hold", "temperature": low - 4, "minutes": 90},  # the sensor would stay below 30
-    {"action": "hold", "temperature": high - 2, "minutes": 90},  # and here above 85
+    {"action": "hold", "temperature": low - 1, "minutes": 90},  # the sensor would stay below 30
+    {"action": "hold", "temperature": high + 1, "minutes": 90},  # and here above 85
     {"action": "hold", "temperature": 60, "minutes": 0},
     {"action": "hold", "temperature": 60, "minutes": 721},
   ):
     response = await panel.client.post(url, json=command, headers=headers)
     assert (response.status, await response.json()) == (400, {"status": "invalid_command"}), command
   assert panel.cooker.calls == []
+
+
+async def test_the_hold_follows_the_configured_sensor_line():
+  # Without the correction of the sensor the water is the sensor: the field and the command follow.
+  bridge, cooker, broker = make_bridge(web_port=free_port(), sensor_slope=1, sensor_intercept=0)
+  client = TestClient(TestServer(interface.create_app(bridge, broker, bridge.config), port=bridge.config.web_port))
+  await client.start_server()
+  try:
+    view = await (await client.get("/api/state")).json()
+    assert (view["programs"][-1]["temperature_min"], view["programs"][-1]["temperature_max"]) == (30, 85)
+    for temperature, status in ((60, 200), (29, 400), (86, 400)):
+      response = await client.post(
+        "/api/command", json={"action": "hold", "temperature": temperature, "minutes": 90}, headers=origin(client.port),
+      )
+      assert response.status == status, temperature
+    # The two refused ones reach nothing; the accepted one refreshes the state afterwards.
+    assert [call for call in cooker.calls if call[0] == "hold"] == [("hold", 60, 90)]
+    assert cooker.calls[1:] == [("status",)]
+  finally:
+    await client.close()
 
 
 async def test_another_duration_within_the_program(panel):

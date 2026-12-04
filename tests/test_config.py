@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Artem Pastukhov
 # SPDX-License-Identifier: GPL-3.0-only
+import dataclasses
 import json
 from pathlib import Path
 
@@ -34,7 +35,7 @@ def test_defaults(tmp_path):
   assert (config.mqtt_host, config.mqtt_port, config.mqtt_tls) == ("192.0.2.2", 1883, False)
   assert (config.prefix, config.discovery_prefix) == ("", "homeassistant")
   assert (config.home_assistant, config.allow_raw) == (True, False)
-  assert config.sensor_offset == 3
+  assert (config.sensor_slope, config.sensor_intercept) == (0.846, 2.86)
   assert (config.poll_interval, config.idle_poll_interval, config.request_timeout, config.retries) == (
     10.0, 30.0, 5.0, 2,
   )
@@ -43,6 +44,26 @@ def test_defaults(tmp_path):
 
 def test_token_stays_out_of_the_repr(tmp_path):
   assert TOKEN not in repr(load_config(write(tmp_path, VALID)))
+
+
+def test_the_sensor_band_for_a_water_temperature(tmp_path):
+  config = load_config(write(tmp_path, VALID))
+  # In a hold the bottom sensor reads below the water, further below the hotter the water.
+  assert {water: config.hold_band(water) for water in range(35, 100, 5)} == {
+    35: 32, 40: 37, 45: 41, 50: 45, 55: 49, 60: 54, 65: 58, 70: 62, 75: 66, 80: 71, 85: 75, 90: 79, 95: 83,
+  }
+  # The line comes from one night against a thermometer: water = 1.1824 × the sensor's mean − 4.37,
+  # its mean 0.83 above the band it is kept at. Being a whole number, the band leaves up to 0.6 °C.
+  for water in range(32, 98):
+    assert abs(1.1824 * (config.hold_band(water) + 0.83) - 4.37 - water) < 0.6, water
+  # The water a hold can keep is the sensor's own range through that line.
+  assert config.water_targets == (32, 97)
+  assert (config.hold_band(32), config.hold_band(97)) == profiles.HOLD_TARGETS
+  assert (config.hold_band(31), config.hold_band(98)) == (29, 86)
+  # Without the correction the water is the sensor; another line moves the range with it.
+  assert dataclasses.replace(config, sensor_slope=1, sensor_intercept=0).water_targets == profiles.HOLD_TARGETS
+  shifted = dataclasses.replace(config, sensor_slope=1, sensor_intercept=-3)
+  assert (shifted.water_targets, shifted.hold_band(60)) == ((33, 88), 57)
 
 
 def test_full_configuration(tmp_path):
@@ -59,7 +80,8 @@ ip = "192.0.2.10"
 token = "{TOKEN.upper()}"
 model = "chunmi.cooker.normal2"
 mac = "40:31:3C:12:34:56"
-sensor_offset = 0
+sensor_slope = 1
+sensor_intercept = 0
 [mqtt]
 host = "mqtt.example"
 port = 8884
@@ -69,7 +91,9 @@ discovery_prefix = "ha"
 home_assistant = false
 """))
   assert config.cooker_token == TOKEN
-  assert (config.cooker_model, config.cooker_mac, config.sensor_offset) == ("chunmi.cooker.normal2", "40313c123456", 0)
+  assert (config.cooker_model, config.cooker_mac, config.sensor_slope, config.sensor_intercept) == (
+    "chunmi.cooker.normal2", "40313c123456", 1, 0,
+  )
   assert (config.poll_interval, config.idle_poll_interval, config.request_timeout, config.retries) == (
     5, 60, 8, 0,
   )
@@ -107,8 +131,10 @@ def test_environment_overrides(tmp_path, monkeypatch):
   ('ip = "192.0.2.10"', 'ip = "127.0.0.1"'),
   ('ip = "192.0.2.10"', 'ip = "192.0.2.10"\nmodel = "chunmi.cooker.eh1"'),
   ('ip = "192.0.2.10"', 'ip = "192.0.2.10"\nmac = "40:31:3C"'),
-  ('ip = "192.0.2.10"', 'ip = "192.0.2.10"\nsensor_offset = 99'),
-  ('ip = "192.0.2.10"', 'ip = "192.0.2.10"\nsensor_offset = "3"'),
+  ('ip = "192.0.2.10"', 'ip = "192.0.2.10"\nsensor_slope = 3'),
+  ('ip = "192.0.2.10"', 'ip = "192.0.2.10"\nsensor_slope = 0'),
+  ('ip = "192.0.2.10"', 'ip = "192.0.2.10"\nsensor_intercept = "3"'),
+  ('ip = "192.0.2.10"', 'ip = "192.0.2.10"\nsensor_intercept = true'),
   ('name = "Мультиварка"', 'name = "line\\nbreak"'),
   ('name = "Мультиварка"', 'name = "x"\nlanguage = "de"'),
   ('name = "Мультиварка"', 'name = "x"\npoll_interval = 1'),

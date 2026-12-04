@@ -276,8 +276,11 @@ class Bridge:
         target, minutes = command.get("temperature"), command.get("minutes")
         if type(target) is not int or type(minutes) is not int:
           raise ValueError("hold needs a whole-number 'temperature' in °C and 'minutes'")
-        # The water is what is asked for; the sensor reads a little above it.
-        sensor = target + self.config.sensor_offset
+        low, high = self.config.water_targets
+        if not low <= target <= high:
+          raise ValueError(f"The water temperature must be from {low} to {high} °C")
+        # The water is what is asked for; the sensor reads below it in a hold.
+        sensor = self.config.hold_band(target)
         result["profile"] = await self.cooker.hold(sensor, minutes)
         result.update(temperature=target, minutes=minutes, sensor_target=sensor)
         started_hold = {"temperature": target, "minutes": minutes}

@@ -181,12 +181,16 @@ def test_hold_command(tmp_path, caplog, monkeypatch):
   monkeypatch.setattr(cli, "cooker_from_config", lambda config: Cooker())
   config = write(tmp_path)
   assert cli.main(["-c", str(config), "hold", "--temperature", "60", "--minutes", "90"]) == 0
-  # The water is what is asked for; the sensor is held above it by the configured offset.
-  assert calls == [(63, 90)]
-  assert "Keeping the water at 60 °C for 90 minutes" in caplog.text
-  config = write(tmp_path, CONFIG.replace("[mqtt]", "[cooker]\nsensor_offset = 0\n[mqtt]"))
+  # The water is what is asked for; the sensor is held below it, at the band of the configured line.
+  assert calls == [(54, 90)]
+  assert "Keeping the water at 60 °C for 90 minutes (bottom sensor 54 °C)" in caplog.text
+  config = write(tmp_path, CONFIG.replace("[mqtt]", "[cooker]\nsensor_slope = 1\nsensor_intercept = 0\n[mqtt]"))
   assert cli.main(["-c", str(config), "hold", "--temperature", "60", "--minutes", "90"]) == 0
-  assert calls == [(63, 90), (60, 90)]
+  assert calls == [(54, 90), (60, 90)]
+  # Outside the water's range nothing reaches the cooker.
+  assert cli.main(["-c", str(config), "hold", "--temperature", "20", "--minutes", "90"]) == 1
+  assert "The water temperature must be from 30 to 85 °C" in caplog.text
+  assert calls == [(54, 90), (60, 90)]
 
 
 def test_raw_parameters_are_checked_as_json(tmp_path):

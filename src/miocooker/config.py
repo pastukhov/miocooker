@@ -22,9 +22,12 @@ WEB_PORT = 8098
 DID = re.compile(r"[\w.-]{1,64}")
 NAME = re.compile(r"[^\x00-\x1f\x7f]{1,64}")
 LANGUAGES = ("ru", "en")
-# In a constant-temperature hold the bottom sensor reads this much above the
-# water: measured once, it fell 3 °C within a minute after the heater stopped.
-SENSOR_OFFSET = 3
+# In a constant-temperature hold the bottom sensor reads below the water, and
+# further below the hotter the water: the band it is kept at for a water
+# temperature T is round(SENSOR_SLOPE * T + SENSOR_INTERCEPT). Measured against
+# a thermometer on one cooker; see "Sous-vide" in the README.
+SENSOR_SLOPE = 0.846
+SENSOR_INTERCEPT = 2.86
 
 
 @dataclass(frozen=True)
@@ -73,7 +76,8 @@ class Config:
   request_timeout: float = 5.0
   retries: int = 2
   allow_raw: bool = False
-  sensor_offset: int = SENSOR_OFFSET
+  sensor_slope: float = SENSOR_SLOPE
+  sensor_intercept: float = SENSOR_INTERCEPT
   mqtt_host: str = "localhost"
   mqtt_port: int = 1883
   mqtt_tls: bool = False
@@ -87,6 +91,21 @@ class Config:
   web_enabled: bool = True
   web_host: str = WEB_HOST
   web_port: int = WEB_PORT
+
+  def hold_band(self, water: int) -> int:
+    """The band the bottom sensor is kept at to hold the water at `water` °C."""
+    return round(self.sensor_slope * water + self.sensor_intercept)
+
+  @property
+  def water_targets(self) -> tuple[int, int]:
+    """The water temperatures a hold can keep: the sensor's own range through the correction."""
+    low, high = profiles.HOLD_TARGETS
+    kept = [
+      water for water in range(int((low - self.sensor_intercept) / self.sensor_slope) - 3,
+                               int((high - self.sensor_intercept) / self.sensor_slope) + 4)
+      if low <= self.hold_band(water) <= high
+    ]
+    return kept[0], kept[-1]
 
 
 def number(table: dict, key: str, default, low, high, *, integer=False, label: str | None = None):
@@ -206,7 +225,10 @@ def cooker_connection(cooker: dict, devices: Path | None) -> dict:
     "cooker_did": did,
     "cooker_model": model,
     "cooker_mac": normalize_mac(mac),
-    "sensor_offset": number(cooker, "sensor_offset", SENSOR_OFFSET, -10, 20, integer=True, label="cooker.sensor_offset"),
+    "sensor_slope": number(cooker, "sensor_slope", SENSOR_SLOPE, 0.5, 1.5, label="cooker.sensor_slope"),
+    "sensor_intercept": number(
+      cooker, "sensor_intercept", SENSOR_INTERCEPT, -20, 20, label="cooker.sensor_intercept"
+    ),
   }
 
 

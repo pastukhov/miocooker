@@ -28,10 +28,15 @@ devices = "devices.json"      # The cookers of the account with their tokens
 # Recommended with a manual token: keeps the Home Assistant device stable
 # across DHCP changes.
 # mac = "40:31:3C:12:34:56"
-# Sous-vide keeps the bottom sensor this many degrees above the water
-# temperature asked for: the sensor reads warmer than the water it holds.
-# Compare the water with a thermometer and correct the value if it is off.
-sensor_offset = 3
+# Sous-vide asks for the temperature of the water, but the cooker has one
+# sensor, in the bottom, and in a hold it reads below the water. The band the
+# sensor is kept at for a water temperature T is round(sensor_slope * T +
+# sensor_intercept). The defaults were measured on one chunmi.cooker.normal2
+# against a thermometer probe in the water. Compare the water with a
+# thermometer of your own: a degree warmer than asked for, lower
+# sensor_intercept by 1; colder, raise it.
+sensor_slope = 0.846
+sensor_intercept = 2.86
 
 [web]
 # A page with the state and the programs, http://127.0.0.1:8098 on the machine

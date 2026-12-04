@@ -119,7 +119,7 @@ Fields of `cooker/state`:
 | `mode`, `mode_label` | The mode: `waiting`, `running`, `autokeepwarm`, `precook` and others, with a label in the configured language. |
 | `program`, `program_label` | Id and name of the selected program. |
 | `stage`, `stage_state`, `stage_label` | The cooking stage: raw value, number and name. |
-| `temperature` | The bottom temperature as the cooker's sensor reports it: a live reading while it cooks or holds water, and what the cooker itself shows while it waits or keeps warm. `null` without data. |
+| `temperature` | The bottom temperature as the cooker's sensor reports it: a live reading while it cooks or holds water, and what the cooker itself shows while it waits or keeps warm. During a sous-vide hold the sensor reads below the water. `null` without data. |
 | `target` | The water temperature a hold keeps, in °C. Only while a hold started through the gateway runs. |
 | `remaining` | Minutes until the program ends. Only while cooking, not while waiting for a scheduled start. |
 | `keep_warm_minutes` | Minutes since cooking finished. Only while keeping warm. |
@@ -139,7 +139,7 @@ from miocooker.sync import connect
 cooker = connect(config="local/config.toml")      # or connect("192.0.2.10", "token")
 print(cooker.state()["mode_label"])
 cooker.start("kuaizhu")
-cooker.hold(63, 90)  # sous-vide: the bottom sensor at 63 °C, about 60 °C in the water
+cooker.hold(63, 90)  # sous-vide: the bottom sensor at 63 °C (about 71 °C in the water)
 cooker.stop()
 ```
 
@@ -155,7 +155,7 @@ async def main():
     print(await read_state(cooker, "en"))
     await cooker.start("kuaizhu")
     await cooker.start("zhuzhou", 120, delay=60)  # congee for two hours, to begin in an hour
-    await cooker.hold(63, 90)  # sous-vide: the bottom sensor at 63 °C, about 60 °C in the water
+    await cooker.hold(63, 90)  # sous-vide: the bottom sensor at 63 °C (about 71 °C in the water)
     cooker.close()
 
 asyncio.run(main())
@@ -210,15 +210,15 @@ Both rice programs, congee, reheated rice, cooking (express rice on `press1/pres
 
 ## Sous-vide
 
-The cooker keeps the water at a set temperature for a set time and stops by itself, with no keep-warm afterwards. It starts from the page (Sous-vide in the same list of programs), with `{"action":"hold","temperature":60,"minutes":90}` on `cooker/command`, or with `miocooker hold --temperature 60 --minutes 90`. The temperature is 30 to 85 °C less the sensor offset, the time from 1 minute to 12 hours.
+The cooker keeps the water at a set temperature for a set time and stops by itself, with no keep-warm afterwards. It starts from the page (Sous-vide in the same list of programs), with `{"action":"hold","temperature":60,"minutes":90}` on `cooker/command`, or with `miocooker hold --temperature 60 --minutes 90`. The temperature set is that of the water, 32 to 97 °C with the default sensor correction (see below), the time from 1 minute to 12 hours.
 
 **How it works.** The cooker has no constant-temperature mode of its own. The gateway sends the factory Yoghurt program with its thermostat band (39–40 °C) moved to the temperature asked for, the heater power raised and the time written into the header; the checksum is computed again. So the cooker itself and Mi Home show Yoghurt, and miocooker shows Sous-vide while a hold it started runs.
 
-**Sensor offset.** Every temperature is the bottom sensor's, and in a hold the sensor is warmer than the water: once the heater goes off, the reading falls by about 3 °C within 45 seconds (one observation, never checked against a thermometer). The gateway therefore keeps the sensor `sensor_offset` degrees above the water temperature asked for — 3 by default, set in `[cooker]`. Compare the water with a thermometer and change the offset by the difference if the water is colder or warmer than intended. In the state, `target` is the water temperature asked for and `temperature` the sensor's.
+**The sensor correction.** The cooker has one sensor, in the bottom of the pot, and in a hold it reads *below* the water: the heater switches on and off under it, and the heat passes through the bottom into the water; the hotter the water, the wider the gap. On 4 December 2026 the gateway was compared with a thermometer (probe in the water, a little more than half a pot of water, lid closed): with the sensor band at 55, 59, 63 and 68 °C the water held at 61.3, 66.8, 70.8 and 77.2 °C, that is water ≈ 1.18 × the sensor's mean reading − 4.4 (scatter ±0.5 °C). So for a water temperature T asked for, the gateway keeps the sensor at the band (`sensor_target` in the command's result) round(`sensor_slope` × T + `sensor_intercept`); by default 0.846 and 2.86: 50 → 45, 60 → 54, 70 → 62, 80 → 71 °C. Both are set in `[cooker]`. The band is a whole number, so the water comes out within 0.6 °C of what was asked for. Compare the water with a thermometer of your own: a degree warmer than asked for, lower `sensor_intercept` by 1; colder, raise it. In the state, `target` is the water temperature asked for and `temperature` the sensor's, which in a hold is below the water. Before this comparison there was a `sensor_offset` setting (the sensor 3 °C above the water, from one observation without a thermometer) and the water ran 8–14 °C too warm; it is no longer read, remove it.
 
-**Verified** on `chunmi.cooker.normal2` with Wi-Fi firmware 2.1.3 (3 December 2026, water in the pot without food): with 55, 60 and 70 °C as the target, the bottom sensor stayed within −1 to +2 °C; a three-minute hold ended by itself, without keep-warm; Stop ends a hold at once. With the factory heater power of the Yoghurt program the water never reached the target.
+**Verified** on `chunmi.cooker.normal2` with Wi-Fi firmware 2.1.3 (3 December 2026, water in the pot without food): with the sensor band at 55, 60 and 70 °C, the bottom sensor stayed within −1 to +2 °C; a three-minute hold ended by itself, without keep-warm; Stop ends a hold at once. With the factory heater power of the Yoghurt program the water never reached the target. On 4 December 2026 the sensor correction was measured against a thermometer: four holds with the sensor band at 55 to 68 °C fell on one line with a scatter of ±0.5 °C (see The sensor correction). The conversion by that line has not yet been tried on the device.
 
-**Not verified:** starting from cold water (the holds started on water that was already warm) and other models. `press1/press2` keep another packet layout, so they are not offered Sous-vide; the other `normal*` models have the same Yoghurt packet and the hold should work there, but it was not tried on the device. Like any program, sous-vide heats the appliance, here for hours: never start it without water.
+**Not verified:** starting from cold water (the holds started on water that was already warm) and other models. The sensor correction was measured on one cooker, with a little more than half a pot of water, the lid closed and the water from 61 to 77 °C: outside that interval the line is extrapolated, and it most likely depends on the amount of water and on the room temperature, which was not tried. `press1/press2` keep another packet layout, so they are not offered Sous-vide; the other `normal*` models have the same Yoghurt packet and the hold should work there, but it was not tried on the device. Like any program, sous-vide heats the appliance, here for hours: never start it without water.
 
 ## Configuration
 
@@ -230,7 +230,7 @@ Environment variables override the TOML file and are read from `local/endpoints.
 | `MIOCOOKER_MQTT_HOST`, `MIOCOOKER_MQTT_PORT`, `MIOCOOKER_MQTT_TLS` | Broker address, port and TLS (`true` or `false`). |
 | `MIOCOOKER_MQTT_USERNAME`, `MIOCOOKER_MQTT_PASSWORD` | Broker authentication. |
 
-The TOML settings are described in [config.example.toml](config.example.toml): `name`, `language` (`ru` or `en`), poll intervals, `allow_raw`, `[xiaomi]`, `[cooker]` (`sensor_offset` for sous-vide among its settings), `[mqtt]`, `[web]`.
+The TOML settings are described in [config.example.toml](config.example.toml): `name`, `language` (`ru` or `en`), poll intervals, `allow_raw`, `[xiaomi]`, `[cooker]` (`sensor_slope` and `sensor_intercept` for sous-vide among its settings), `[mqtt]`, `[web]`.
 
 `[xiaomi]` names the two files the sign-in writes, whether it is `miocooker login` or the setup page: `credentials` (the account sign-in, `login.json`) and `devices` (the cookers with their tokens, `devices.json`). Relative names count from the configuration file. A `[cooker]` section without `ip` and `token` takes the cooker from `devices.json`; with several cookers choose one with `did`. The cloud region is read from the redirect that follows the sign-in; there is nothing to configure.
 

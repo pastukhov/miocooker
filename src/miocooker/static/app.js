@@ -270,7 +270,7 @@
       // A wait for a scheduled start has none either: the cooker repeats its first stage then.
       if (cooking && state.mode !== "precook" && state.stage_label && !holding) details.push(state.stage_label);
       if (holding && Number.isInteger(view.hold_running.temperature)) {
-        // The bottom sensor reads a few degrees above the water it keeps: the two are named apart.
+        // The bottom sensor reads below the water it keeps, so the two are named apart.
         details.push(`${t.target} ${view.hold_running.temperature} ${t.degrees}`);
         if (Number.isInteger(state.temperature)) details.push(`${t.bottom} ${state.temperature} ${t.degrees}`);
       } else if (busyCooker && Number.isInteger(state.temperature)) details.push(`${state.temperature} ${t.degrees}`);

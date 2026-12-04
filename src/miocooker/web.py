@@ -55,7 +55,7 @@ def view(bridge, config) -> dict:
   russian = language == "ru"
   group = profiles.group_for_model(bridge.cooker.model)
   offered = profiles.PROFILES[group]
-  low, high = profiles.HOLD_TARGETS
+  low, high = config.water_targets
 
   def describe(program: str, profile: str) -> dict:
     known, times = profiles.PROGRAMS[program], profiles.profile_times(profile)
@@ -76,7 +76,7 @@ def view(bridge, config) -> dict:
     "name": profiles.HOLD.name_ru if russian else profiles.HOLD.name,
     "description": profiles.HOLD.description_ru if russian else profiles.HOLD.description,
     "minutes": 60,
-    "temperature_min": low - config.sensor_offset, "temperature_max": high - config.sensor_offset,
+    "temperature_min": low, "temperature_max": high,
     "minutes_min": profiles.HOLD_MINUTES[0], "minutes_max": profiles.HOLD_MINUTES[1],
   }
   # The pressure models keep another layout and offer no hold.
@@ -180,12 +180,12 @@ def create_app(bridge, broker, config) -> web.Application:
           if type(delay) is not int or delay < 1 or not profiles.can_schedule(known[values["profile"]]):
             raise ValueError
       elif action == "hold":
-        # A water temperature and a time; the bridge checks both again for the sensor.
+        # A water temperature and a time; the bridge checks both again, the temperature for the sensor.
         if set(values) - {"action", "temperature", "minutes"}:
           raise ValueError
         target, minutes = values.get("temperature"), values.get("minutes")
-        low, high = profiles.HOLD_TARGETS
-        if (type(target) is not int or not low - config.sensor_offset <= target <= high - config.sensor_offset
+        low, high = config.water_targets
+        if (type(target) is not int or not low <= target <= high
             or type(minutes) is not int
             or not profiles.HOLD_MINUTES[0] <= minutes <= profiles.HOLD_MINUTES[1]):
           raise ValueError

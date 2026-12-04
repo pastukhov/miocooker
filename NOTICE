@@ -91,7 +91,10 @@ without starting when the ready time had already passed. The layout of
 that hold was established by experiment on this cooker: in the yoghurt packet
 of the normal models the thermostat band is five bytes that follow the head
 0f 27 03 00 91, and moving them together with the three power bytes keeps the
-water at another temperature. A similar hold for the Taiwan model
+water at another temperature. On 2026-12-04 the bottom sensor was compared
+with a thermometer probe standing in the water during four such holds (sensor
+band 55 to 68 °C, water 61 to 77 °C), which is where the sensor line of
+src/miocooker/config.py (SENSOR_SLOPE, SENSOR_INTERCEPT) comes from. A similar hold for the Taiwan model
 chunmi.cooker.tw1, whose packets have another layout, is described by
 ilshang2/xiaomi-rice-cooker-ha (https://github.com/ilshang2/xiaomi-rice-cooker-ha,
 MIT); none of its code is part of this package.
