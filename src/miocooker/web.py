@@ -21,7 +21,7 @@ LOG = logging.getLogger(__name__)
 
 COMMAND_WAIT = 60.0
 MAX_COMMAND_BYTES = 2048
-ACTIONS = ("start", "stop", "hold")
+ACTIONS = ("start", "stop", "hold", "settings")
 RUNNING = web.AppKey("running", set)
 HEADERS = {
   "Cache-Control": "no-store",
@@ -69,6 +69,7 @@ def view(bridge, config) -> dict:
         labels.duration_text(times.minutes_min, times.minutes_max, language) if times.settable else None
       ),
       "schedule": profiles.can_schedule(profile),  # whether the page offers a later start
+      "warm_after": profiles.can_keep_warm(profile),  # and keeping the dish warm afterwards
     }
 
   sous_vide = {
@@ -88,6 +89,7 @@ def view(bridge, config) -> dict:
     "reachable": bridge.reachable, "state": bridge.state,
     "programs": choices,
     "hold_running": bridge.hold,
+    "auto_keep_warm": bridge.auto_keep_warm,  # the saved setting the page switches
   }
 
 
@@ -167,7 +169,7 @@ def create_app(bridge, broker, config) -> web.Application:
       if action == "start":
         # Only built-in programs start from the page; raw profiles stay with MQTT and the CLI.
         known = profiles.PROFILES[profiles.group_for_model(bridge.cooker.model)]
-        if set(values) - {"action", "profile", "minutes", "delay"} or values.get("profile") not in known:
+        if set(values) - {"action", "profile", "minutes", "delay", "auto_keep_warm"} or values.get("profile") not in known:
           raise ValueError
         if "minutes" in values:
           # Another duration only within what the program allows; the bridge checks again.
@@ -179,6 +181,11 @@ def create_app(bridge, broker, config) -> web.Application:
           delay = values["delay"]
           if type(delay) is not int or delay < 1 or not profiles.can_schedule(known[values["profile"]]):
             raise ValueError
+        if "auto_keep_warm" in values and (
+          type(values["auto_keep_warm"]) is not bool or not profiles.can_keep_warm(known[values["profile"]])
+        ):
+          # Keeping warm afterwards only for a program that may; the bridge checks again.
+          raise ValueError
       elif action == "hold":
         # A water temperature and a time; the bridge checks both again, the temperature for the sensor.
         if set(values) - {"action", "temperature", "minutes"}:
@@ -189,11 +196,15 @@ def create_app(bridge, broker, config) -> web.Application:
             or type(minutes) is not int
             or not profiles.HOLD_MINUTES[0] <= minutes <= profiles.HOLD_MINUTES[1]):
           raise ValueError
+      elif action == "settings":
+        # The saved setting of the gateway; it needs no cooker, so it is answered while the cooker is away too.
+        if set(values) != {"action", "auto_keep_warm"} or type(values["auto_keep_warm"]) is not bool:
+          raise ValueError
       elif set(values) != {"action"}:
         raise ValueError
     except (ValueError, RecursionError):
       return web.json_response({"status": "invalid_command"}, status=400)
-    if bridge.reachable is False:
+    if bridge.reachable is False and action != "settings":
       return web.json_response({"status": "unreachable"}, status=503)
     # The command runs to its end even when the page stops waiting, so its result
     # is published to MQTT all the same.
@@ -205,8 +216,10 @@ def create_app(bridge, broker, config) -> web.Application:
       return web.json_response({"status": "timeout"}, status=504)
     result = task.result()
     if result["ok"]:
+      # A start that kept warm or not, and a changed setting, name the value the gateway now goes by.
+      extra = {"auto_keep_warm": result["auto_keep_warm"]} if "auto_keep_warm" in result else {}
       return web.Response(
-        text=compact({"status": "ok", "state": result["state"]}), content_type="application/json",
+        text=compact({"status": "ok", "state": result["state"], **extra}), content_type="application/json",
       )
     return web.json_response({"status": "failed", "error": result["error"]}, status=502)
 

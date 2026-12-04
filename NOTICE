@@ -72,6 +72,18 @@ this package. How the cooker reports a scheduled wait (mode precook, with
 `t_precook` the time of day to be ready, a time that has passed meaning the
 next day) was read there as well, and confirmed on the device (see below).
 
+The keep-warm choice of src/miocooker/profiles.py (can_keep_warm, with_keep_warm)
+reads the flag of byte 2 that says whether a program may end in the cooker
+keeping the dish warm, and sets or clears the top bit of byte 10, which the
+same plugin reads and writes for its switch "Automatically keep warm"
+(isCanSetAutoKeepWarm and setCanAutoKeepWarm of CMCookProfile); that plugin
+stores the minute of the ready time under the same bit, as told above. For
+programs started at the cooker's own panel the plugin keeps the choice with a
+command of its own (set_menu), which this package does not send. These are
+protocol facts read in the proprietary software named above; none of its code
+is part of this package. Setting and clearing the bit were not exercised on
+the device.
+
 src/miocooker/data/profiles.json holds the factory cooking menus of
 chunmi.cooker.press1, press2 and normal1-normal5 devices as hex profiles.
 The strings are data produced by the Xiaomi Mi Home rice cooker plugins and
@@ -120,7 +132,9 @@ with the emulated services; the gateway's coming back with the cooker found,
 which rests on the restart policy of Docker or systemd, was not exercised on a
 real installation. The web interface was exercised in a browser
 against a bridge over a stub cooker only: start and stop were sent to the
-device from a script over the client, not from the page. Starting a built-in
+device from a script over the client, not from the page. The After cooking
+choice was exercised the same way, against a stub: its field, the settings
+command and the keep-warm bit of a start sent from the page. Starting a built-in
 program with another duration follows the plugin's own way of setting the time
 and was not exercised on the device; the hold writes its time the same way,
 and a three-minute hold ended on its own.

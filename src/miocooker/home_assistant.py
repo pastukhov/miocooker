@@ -66,6 +66,14 @@ def discovery(topics, *, device_id: str, name: str, model: str | None,
     ),
     "cooking": binary("cooking", title("Готовит", "Cooking"), "cooking", device_class="running"),
     "keep_warm": binary("keep_warm", title("Подогрев", "Keep warm"), "keep_warm", icon="mdi:pot-steam"),
+    # The saved setting of keeping the dish warm afterwards, switched by the command that changes it.
+    "auto_keep_warm": component(
+      "auto_keep_warm", "switch", title("Автоподогрев", "Auto keep warm"),
+      payload_on=json.dumps({"action": "settings", "auto_keep_warm": True}, separators=(",", ":")),
+      payload_off=json.dumps({"action": "settings", "auto_keep_warm": False}, separators=(",", ":")),
+      value_template="{{ 'on' if value_json.auto_keep_warm else 'off' }}",
+      command_topic=topics.command, qos=0, retain=False, icon="mdi:pot-steam",
+    ),
     "stop": button("stop", title("Остановить", "Stop"), {"action": "stop"}, "mdi:stop"),
   }
   for program_id in profiles.PROFILES[group]:

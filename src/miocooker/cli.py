@@ -14,7 +14,7 @@ from pathlib import Path
 
 import aiohttp
 
-from . import __version__, profiles
+from . import __version__, profiles, settings
 from .config import Config, load_config
 from .cooker import cooker_from_config
 from .protocol import MiioError, discover
@@ -53,6 +53,15 @@ def arguments(argv=None):
   start.add_argument("program", metavar="PROGRAM")
   start.add_argument("--minutes", type=int, help="Another duration, within the program's range")
   start.add_argument("--delay", type=int, metavar="MINUTES", help="Start the program this many minutes from now")
+  warmth = start.add_mutually_exclusive_group()
+  warmth.add_argument(
+    "--auto-keep-warm", dest="auto_keep_warm", action="store_true", default=None,
+    help="Keep the dish warm after the program, whatever the saved setting says",
+  )
+  warmth.add_argument(
+    "--no-auto-keep-warm", dest="auto_keep_warm", action="store_false",
+    help="Do not keep the dish warm after the program, whatever the saved setting says",
+  )
   hold = commands.add_parser(
     "hold", help="Keep the water at a temperature for some minutes (sous-vide); the cooker ends by itself",
   )
@@ -121,11 +130,17 @@ async def run(args, config: Config | None) -> bool:
       elif args.command == "start":
         if profiles.valid_profile_hex(args.program) and not config.allow_raw:
           raise ValueError("Starting a raw profile needs allow_raw = true")
-        started = await cooker.start(args.program, args.minutes, delay=args.delay)
+        # Keeping warm afterwards: the flag when given, else the setting the page saves; where the program may.
+        warmth = profiles.keep_warm_choice(
+          profiles.named_profile(profiles.group_for_model(cooker.model), args.program), args.auto_keep_warm,
+          settings.load(config.settings_path)["auto_keep_warm"],
+        )
+        started = await cooker.start(args.program, args.minutes, delay=args.delay, auto_keep_warm=warmth)
         LOG.info(
-          "Started %s%s%s", args.program if started == args.program.lower() else started[:8] + "…",
+          "Started %s%s%s%s", args.program if started == args.program.lower() else started[:8] + "…",
           f" in {args.delay} minutes" if args.delay is not None else "",
           f" for {args.minutes} minutes" if args.minutes is not None else "",
+          ", keeping warm afterwards" if warmth else ", without keeping warm afterwards" if warmth is False else "",
         )
       elif args.command == "stop":
         await cooker.stop()

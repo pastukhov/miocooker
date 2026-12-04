@@ -4,8 +4,10 @@
 
 import asyncio
 import socket
+import tempfile
 from datetime import datetime
 from functools import partial
+from pathlib import Path
 from types import SimpleNamespace
 
 import aiohttp
@@ -248,10 +250,17 @@ class StubCooker:
     self.calls.append(("history",))
     return (61, 62)
 
-  async def start(self, program, minutes=None, *, delay=None, now=None):
+  async def start(self, program, minutes=None, *, delay=None, now=None, auto_keep_warm=None):
     if not profiles.valid_profile_hex(program):
       program = profiles.profile_hex(profiles.DEFAULT_GROUP, program)
-    self.calls.append(("start", program, minutes, delay) if delay is not None else ("start", program, minutes))
+    call = ("start", program, minutes)
+    if delay is not None or auto_keep_warm is not None:
+      call += (delay,)
+    if auto_keep_warm is not None:
+      call += (auto_keep_warm,)
+    self.calls.append(call)
+    if auto_keep_warm is not None and profiles.can_keep_warm(program):
+      program = profiles.with_keep_warm(program, auto_keep_warm)  # as the client sets it
     if delay is not None:
       moment = now or self.clock
       program = profiles.with_delay(program, delay, moment)
@@ -321,11 +330,12 @@ def make_bridge(*, setup: bool = False, **options):
   """A bridge over the stub cooker and broker; options override configuration values.
 
   `setup` builds the bridge without a cooker, as it starts when none is configured.
+  The settings file lies in a directory of its own, so that no test writes one into the tree.
   """
   values = {
     "cooker_ip": "192.0.2.10", "cooker_token": BRIDGE_TOKEN, "cooker_model": None,
     "cooker_mac": None, "name": "Мультиварка", "language": "ru", "poll_interval": 10.0,
-    "idle_poll_interval": 30.0,
+    "idle_poll_interval": 30.0, "settings_path": Path(tempfile.mkdtemp()) / "settings.json",
   }
   values.update(options)
   bridge = Bridge(Config(**values), None if setup else StubCooker())

@@ -123,6 +123,72 @@ def test_which_programs_start_later():
     assert {name for name, profile in programs.items() if profiles.can_schedule(profile)} == always | extra, group
 
 
+def test_which_programs_keep_warm():
+  # The flag of byte 2: rice, porridge, reheating, cooking and the like, the programs the app gives its
+  # switch "Automatically keep warm"; not cake, yoghurt or keeping warm. The pressure models offer it for
+  # their cooking and express rice too.
+  always = {"jingzhu", "kuaizhu", "zhuzhou", "refan", "sweet_rice"}
+  for group, programs in profiles.PROFILES.items():
+    extra = {"cooking", "quick_rice"} if group == "MODEL_PRESSURE" else {"cooking"}
+    assert {name for name, profile in programs.items() if profiles.can_keep_warm(profile)} == always | extra, group
+  # The factory profiles differ in their choice: rice, quick rice, porridge and glutinous rice keep warm,
+  # reheating and cooking do not.
+  group = profiles.PROFILES["MODEL_NORMAL_GROUP1"]
+  choice = {name for name in always | {"cooking"} if bytes.fromhex(group[name])[10] & 0x80}
+  assert choice == {"jingzhu", "kuaizhu", "zhuzhou", "sweet_rice"}
+
+
+def test_with_keep_warm():
+  group = profiles.PROFILES["MODEL_NORMAL_GROUP1"]
+  # Switched on for cooking, the way the app sets its switch: byte 10 gets the flag; the sum covers it.
+  warmed = bytes.fromhex(profiles.with_keep_warm(group["cooking"], True))
+  factory = bytes.fromhex(group["cooking"])
+  assert [offset for offset in range(len(warmed) - 2) if warmed[offset] != factory[offset]] == [10]
+  assert (warmed[9], warmed[10]) == (1, 0x85)  # the ready hour stays as it was
+  assert int.from_bytes(warmed[-2:], "big") == profiles.checksum(warmed[:-2])
+  assert profiles.with_keep_warm(warmed.hex(), True) == warmed.hex()  # already on: nothing changes
+  # Switched off for quick rice, which would keep warm.
+  cooled = bytes.fromhex(profiles.with_keep_warm(group["kuaizhu"], False))
+  factory = bytes.fromhex(group["kuaizhu"])
+  assert [offset for offset in range(len(cooled) - 2) if cooled[offset] != factory[offset]] == [10]
+  assert (cooled[9], cooled[10]) == (0, 0)
+  # The choice combines with another duration and a later start, whose ready minute shares the byte:
+  # 125 minutes after 18:59:30 is 21:00, and two hours of porridge make the dish ready at 23:05.
+  evening = datetime(2026, 12, 3, 18, 59, 30)
+  both = profiles.with_keep_warm(
+    profiles.with_delay(profiles.with_duration(group["zhuzhou"], 120), 125, evening), False,
+  )
+  raw = bytes.fromhex(both)
+  assert (raw[3], raw[4], raw[9], raw[10]) == (2, 0, 0x80 | 23, 5)
+  assert profiles.profile_times(both).minutes == 120 and profiles.ready_time(both) == (23, 5)
+  both = profiles.with_delay(profiles.with_keep_warm(profiles.with_duration(group["zhuzhou"], 120), False), 125, evening)
+  assert bytes.fromhex(both)[9:11] == bytes([0x80 | 23, 5])  # the order of the two makes no difference
+  # Only for a program that may, and only on or off.
+  for program in ("cake", "yoghurt", "baowen"):
+    with pytest.raises(ValueError, match="cannot keep the dish warm"):
+      profiles.with_keep_warm(group[program], True)
+  for value in (1, 0, "true", None):
+    with pytest.raises(ValueError, match="on or off"):
+      profiles.with_keep_warm(group["cooking"], value)
+
+
+def test_keep_warm_choice():
+  group = profiles.PROFILES["MODEL_NORMAL_GROUP1"]
+  # Asked for or saved, where the program may; nothing where it may not, unless it was asked to.
+  assert profiles.keep_warm_choice(group["cooking"], None, True) is True
+  assert profiles.keep_warm_choice(group["cooking"], None, False) is False
+  assert profiles.keep_warm_choice(group["cooking"], True, False) is True
+  assert profiles.keep_warm_choice(group["cake"], None, True) is None
+  with pytest.raises(ValueError, match="cannot keep the dish warm"):
+    profiles.keep_warm_choice(group["cake"], True, True)
+  # A program id stands for its profile, in the group of the cooker; a raw profile stands for itself, in lower case.
+  assert profiles.named_profile("MODEL_PRESSURE", "Quick_Rice") == profiles.PROFILES["MODEL_PRESSURE"]["quick_rice"]
+  raw = profiles.PROFILES["MODEL_NORMAL_GROUP1"]["kuaizhu"].upper()
+  assert profiles.named_profile("MODEL_PRESSURE", raw) == raw.lower()
+  with pytest.raises(ValueError):
+    profiles.named_profile("MODEL_NORMAL_GROUP1", "quick_rice")  # another group's program
+
+
 def test_with_delay():
   group = profiles.PROFILES["MODEL_NORMAL_GROUP1"]
   profile = group["zhuzhou"]
@@ -303,6 +369,23 @@ async def test_start_with_a_delay(fake_cooker):
   assert sent == profiles.with_delay(shorter, 125, now)
   assert profiles.profile_times(sent).minutes == 120
   assert [request["params"] for request in fake_cooker.requests] == [[sent]]
+
+
+async def test_start_with_or_without_keeping_warm(fake_cooker):
+  fake_cooker.outcomes["set_start"] = [["ok"]]
+  cooker = cooker_for(fake_cooker)
+  factory = profiles.profile_hex("MODEL_NORMAL_GROUP1", "cooking")
+  try:
+    sent = await cooker.start("cooking", auto_keep_warm=True)
+    with pytest.raises(ValueError, match="cannot keep the dish warm"):
+      await cooker.start("cake", auto_keep_warm=False)
+    untouched = await cooker.start("cake")
+  finally:
+    cooker.close()
+  # The bit of the choice set, the sum computed over it; a refused start sends nothing.
+  assert sent == profiles.with_keep_warm(factory, True)
+  assert untouched == profiles.profile_hex("MODEL_NORMAL_GROUP1", "cake")
+  assert [request["params"] for request in fake_cooker.requests] == [[sent], [untouched]]
 
 
 async def test_stop_uses_end02(fake_cooker):

@@ -8,7 +8,7 @@ import logging
 from datetime import datetime
 from time import monotonic
 
-from . import labels, profiles
+from . import labels, profiles, settings
 from .config import Config, Topics
 from .cooker import Cooker, CookerStatus
 from .home_assistant import discovery
@@ -48,6 +48,7 @@ class Bridge:
     self._device_id = ""
     self._discovery = None
     self._hold = None
+    self.settings = settings.load(config.settings_path)
 
   @property
   def state(self) -> dict | None:
@@ -58,6 +59,11 @@ class Bridge:
   def reachable(self) -> bool | None:
     """None until the cooker was asked the first time."""
     return self._reachable
+
+  @property
+  def auto_keep_warm(self) -> bool:
+    """The saved setting: whether the programs that may keep the dish warm do so."""
+    return self.settings["auto_keep_warm"]
 
   @property
   def hold(self) -> dict | None:
@@ -74,11 +80,25 @@ class Bridge:
       target=self._hold["temperature"] if self._hold else None,
       language=self.config.language, now=datetime.now().astimezone(),
     )
+    payload["auto_keep_warm"] = self.auto_keep_warm
     self._latest = payload
     if changed(self._previous, payload):
       await broker.publish(self.topics.state, payload, retain=True)
       self._previous = payload
     return payload
+
+  async def _republish_state(self, broker: Broker) -> None:
+    """Publish the last state with the settings of now; the cooker is not asked."""
+    if self._latest is None:
+      return
+    payload = {**self._latest, "auto_keep_warm": self.auto_keep_warm}
+    self._latest = payload
+    if changed(self._previous, payload):
+      try:
+        await broker.publish(self.topics.state, payload, retain=True)
+        self._previous = payload
+      except PublishError as error:
+        LOG.warning("%s", error)
 
   async def _set_reachable(self, broker: Broker, value: bool) -> None:
     """Announce reachability on every change so Home Assistant can follow it."""
@@ -264,7 +284,14 @@ class Bridge:
         delay = command.get("delay")
         if delay is not None and (not isinstance(delay, int) or isinstance(delay, bool)):
           raise ValueError("'delay' must be a whole number of minutes")
-        sent = await self.cooker.start(profile, minutes, delay=delay)
+        asked = command.get("auto_keep_warm")
+        if asked is not None and type(asked) is not bool:
+          raise ValueError("'auto_keep_warm' must be true or false")
+        # The saved setting decides where the program may keep warm; a value asked for is checked against it.
+        auto_keep_warm = profiles.keep_warm_choice(
+          profiles.named_profile(profiles.group_for_model(self.cooker.model), profile), asked, self.auto_keep_warm,
+        )
+        sent = await self.cooker.start(profile, minutes, delay=delay, auto_keep_warm=auto_keep_warm)
         self._hold = None  # the cooker was given another program; a refused start leaves a hold as it is
         result["profile"] = sent
         result["program"] = profile.lower() if profile.lower() in profiles.PROGRAMS else None
@@ -272,6 +299,23 @@ class Bridge:
           result["minutes"] = minutes
         if delay is not None:
           result["delay"] = delay
+        if auto_keep_warm is not None:
+          result["auto_keep_warm"] = auto_keep_warm
+      elif action == "settings":
+        # What the gateway remembers between starts; whether to keep the dish warm is the one setting.
+        if (set(command) - {"action", "auto_keep_warm", "request_id"}
+            or type(command.get("auto_keep_warm")) is not bool):
+          raise ValueError("settings takes 'auto_keep_warm' as true or false")
+        try:
+          settings.save(self.config.settings_path, {**self.settings, "auto_keep_warm": command["auto_keep_warm"]})
+        except OSError as error:
+          # The page shows this text: name the file, not the path of the gateway.
+          raise ValueError(
+            f"The setting cannot be saved to {self.config.settings_path.name} ({type(error).__name__})"
+          ) from error
+        self.settings["auto_keep_warm"] = command["auto_keep_warm"]
+        result["auto_keep_warm"] = command["auto_keep_warm"]
+        await self._republish_state(broker)
       elif action == "hold":
         target, minutes = command.get("temperature"), command.get("minutes")
         if type(target) is not int or type(minutes) is not int:
@@ -297,7 +341,10 @@ class Bridge:
         result["result"] = await self.cooker.raw(method, params)
       else:
         raise ValueError(f"Unknown action {action!r}")
-      result["state"] = await self._refresh(broker)
+      if action != "settings":
+        # A setting is the gateway's own: the cooker is not asked for it, and an absent one
+        # would only hold up the answer. Its state is the last one, sent again with the new setting.
+        result["state"] = await self._refresh(broker)
       if started_hold is not None:
         # After the refresh: a cooker that has not switched over yet would read as idle.
         self._hold = started_hold

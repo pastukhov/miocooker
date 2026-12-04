@@ -210,8 +210,15 @@ def test_xiaomi_file_names(tmp_path):
   )))
   assert config.xiaomi_credentials == tmp_path / "account" / "sign-in.json"
   assert config.xiaomi_devices == Path("/var/lib/miocooker/cookers.json")
-  assert load_config(write(tmp_path, VALID)).xiaomi_credentials == tmp_path / "login.json"
-  assert load_config(write(tmp_path, VALID)).xiaomi_devices == tmp_path / "devices.json"
+  plain = load_config(write(tmp_path, VALID))
+  assert (plain.xiaomi_credentials, plain.xiaomi_devices) == (tmp_path / "login.json", tmp_path / "devices.json")
+  # The settings the page saves lie next to them by default, and wherever they are named to lie.
+  assert plain.settings_path == tmp_path / "settings.json"
+  assert load_config(write(tmp_path, 'settings_file = "state/gateway.json"\n' + VALID)).settings_path == (
+    tmp_path / "state" / "gateway.json"
+  )
+  with pytest.raises(ValueError, match="Invalid path for settings_file"):
+    load_config(write(tmp_path, 'settings_file = ""\n' + VALID))
 
 
 def test_the_store_is_not_needed_when_address_and_token_are_set(tmp_path):

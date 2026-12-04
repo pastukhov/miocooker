@@ -4,7 +4,9 @@
 
 import asyncio
 import ipaddress
+import json
 import socket
+from dataclasses import replace
 from types import SimpleNamespace
 
 import aiohttp
@@ -59,6 +61,8 @@ async def test_page_and_assets(panel):
   assert 'id="temperature-field" hidden' in page and 'id="temperature" inputmode="numeric"' in page
   # So has a later start, shown only for the programs the cooker schedules.
   assert 'id="delay-field" hidden' in page and 'id="delay" inputmode="numeric"' in page
+  # And keeping warm afterwards: a saved setting of the gateway, offered for the programs that may end in it.
+  assert 'id="warmth-field" hidden' in page and '<select id="warmth"' in page
   # The sign-in of a first start stands in for the controls until a cooker is found.
   assert 'id="setup" hidden' in page and '<img id="setup-code"' in page
   assert ".coil .winding path" in await (await panel.client.get("/style.css")).text()
@@ -93,17 +97,22 @@ async def test_state(panel):
   assert view["programs"][1] == {
     "id": "kuaizhu", "name": "Рис (быстрый)", "description": "40 минут, быстрый рецепт",
     "minutes": 40, "minutes_min": 0, "minutes_max": 0, "duration": "40 минут", "duration_range": None,
-    "schedule": True,
+    "schedule": True, "warm_after": True,
   }
   assert view["programs"][2] == {
     "id": "zhuzhou", "name": "Каша", "description": "Каша на медленном огне, 40 минут – 4 часа",
     "minutes": 90, "minutes_min": 40, "minutes_max": 240, "duration": "1 час 30 минут",
-    "duration_range": "от 40 минут до 4 часов", "schedule": True,
+    "duration_range": "от 40 минут до 4 часов", "schedule": True, "warm_after": True,
   }
   # Rice, porridge, reheating and cooking may be started later; cake, yoghurt and keeping warm may not, nor a hold.
   assert [program["id"] for program in view["programs"] if program.get("schedule")] == [
     "jingzhu", "kuaizhu", "zhuzhou", "refan", "cooking", "sweet_rice",
   ]
+  # The same six may end in the cooker keeping the dish warm, where the page offers its saved setting.
+  assert [program["id"] for program in view["programs"] if program.get("warm_after")] == [
+    "jingzhu", "kuaizhu", "zhuzhou", "refan", "cooking", "sweet_rice",
+  ]
+  assert view["auto_keep_warm"] is True  # on until the page switches it
 
   # The state of the last poll appears without asking the cooker again.
   panel.cooker.value = CookerStatus.from_values(RUNNING)
@@ -259,7 +268,7 @@ async def test_another_duration_within_the_program(panel):
   url, headers = "/api/command", panel.headers
   response = await panel.client.post(url, json={"action": "start", "profile": "zhuzhou", "minutes": 120}, headers=headers)
   assert (response.status, (await response.json())["status"]) == (200, "ok")
-  assert panel.cooker.calls[0] == ("start", profiles.profile_hex(GROUP, "zhuzhou"), 120)
+  assert panel.cooker.calls[0] == ("start", profiles.profile_hex(GROUP, "zhuzhou"), 120, None, True)
   panel.cooker.calls.clear()
   # Outside what the program allows, for a program with a fixed time, or not a whole number.
   for command in (
@@ -283,7 +292,7 @@ async def test_a_later_start_from_the_page(panel):
   assert (response.status, body["status"]) == (200, "ok")
   # The page gets the cooker waiting for the start and the time the dish is ready, counted from the stub's noon.
   assert (body["state"]["mode"], body["state"]["ready_time"]) == ("precook", "14:40")
-  assert panel.cooker.calls[0] == ("start", profiles.profile_hex(GROUP, "kuaizhu"), None, 120)
+  assert panel.cooker.calls[0] == ("start", profiles.profile_hex(GROUP, "kuaizhu"), None, 120, True)
   panel.cooker.calls.clear()
   # Only a program the cooker schedules takes a later start, as a whole number of minutes.
   for command in (
@@ -297,6 +306,58 @@ async def test_a_later_start_from_the_page(panel):
     response = await panel.client.post(url, json=command, headers=headers)
     assert (response.status, await response.json()) == (400, {"status": "invalid_command"}), command
   assert panel.cooker.calls == []
+
+
+async def test_keeping_warm_afterwards_from_the_page(panel):
+  url, headers = "/api/command", panel.headers
+  path = panel.bridge.config.settings_path
+  # A start carries what the page shows: here a cooking program that ends without keeping warm.
+  response = await panel.client.post(
+    url, json={"action": "start", "profile": "cooking", "auto_keep_warm": False}, headers=headers,
+  )
+  body = await response.json()
+  assert (response.status, body["status"], body["auto_keep_warm"]) == (200, "ok", False)
+  assert bytes.fromhex(panel.broker.to(panel.bridge.topics.result)[0]["profile"])[10] & 0x80 == 0
+  panel.cooker.calls.clear()
+  # Switched from the page: saved at once and named in the view, for every program alike.
+  response = await panel.client.post(url, json={"action": "settings", "auto_keep_warm": False}, headers=headers)
+  assert (response.status, await response.json()) == (200, {"status": "ok", "state": None, "auto_keep_warm": False})
+  assert json.loads(path.read_text(encoding="utf-8")) == {"auto_keep_warm": False}
+  assert panel.cooker.calls == []  # the setting is the gateway's own
+  view = await (await panel.client.get("/api/state")).json()
+  assert view["auto_keep_warm"] is False
+  # The cooker is not needed for it: while it is away the setting changes all the same.
+  panel.bridge._reachable = False
+  response = await panel.client.post(url, json={"action": "settings", "auto_keep_warm": True}, headers=headers)
+  assert (response.status, (await response.json())["auto_keep_warm"]) == (200, True)
+  assert json.loads(path.read_text(encoding="utf-8")) == {"auto_keep_warm": True}
+  panel.bridge._reachable = True
+  # Only true or false, and only for a program that may keep warm.
+  for command in (
+    {"action": "settings"},
+    {"action": "settings", "auto_keep_warm": "false"},
+    {"action": "settings", "auto_keep_warm": 0},
+    {"action": "settings", "auto_keep_warm": True, "profile": "kuaizhu"},
+    {"action": "start", "profile": "cake", "auto_keep_warm": True},
+    {"action": "start", "profile": "kuaizhu", "auto_keep_warm": "false"},
+    {"action": "start", "profile": "kuaizhu", "auto_keep_warm": 1},
+    {"action": "hold", "auto_keep_warm": True, "temperature": 60, "minutes": 90},
+    {"action": "stop", "auto_keep_warm": True},
+  ):
+    response = await panel.client.post(url, json=command, headers=headers)
+    assert (response.status, await response.json()) == (400, {"status": "invalid_command"}), command
+  assert panel.cooker.calls == [] and json.loads(path.read_text(encoding="utf-8")) == {"auto_keep_warm": True}
+  # Another page cannot switch it.
+  foreign = {**headers, "Origin": "http://evil.example"}
+  response = await panel.client.post(url, json={"action": "settings", "auto_keep_warm": False}, headers=foreign)
+  assert response.status == 403 and json.loads(path.read_text(encoding="utf-8")) == {"auto_keep_warm": True}
+  # A gateway that cannot save the choice names the failure and keeps what was saved.
+  panel.bridge.config = replace(panel.bridge.config, settings_path=path.parent / "missing" / "settings.json")
+  response = await panel.client.post(url, json={"action": "settings", "auto_keep_warm": False}, headers=headers)
+  assert (response.status, await response.json()) == (
+    502, {"status": "failed", "error": "The setting cannot be saved to settings.json (FileNotFoundError)"},
+  )
+  assert panel.bridge.auto_keep_warm is True and json.loads(path.read_text(encoding="utf-8")) == {"auto_keep_warm": True}
 
 
 async def test_commands_from_elsewhere_are_refused(panel):
@@ -351,7 +412,7 @@ async def test_failures_are_named(panel):
 
 async def test_commands_take_turns():
   class Slow(StubCooker):
-    async def start(self, program, minutes=None, *, delay=None):
+    async def start(self, program, minutes=None, *, delay=None, now=None, auto_keep_warm=None):
       await asyncio.sleep(0.05)
       self.calls.append(("start", program, minutes, delay))
       return program
@@ -385,7 +446,7 @@ async def test_a_command_outlives_the_request_but_not_the_bridge(monkeypatch):
   class Stuck(StubCooker):
     ended = False
 
-    async def start(self, program, minutes=None, *, delay=None):
+    async def start(self, program, minutes=None, *, delay=None, now=None, auto_keep_warm=None):
       try:
         await asyncio.sleep(30)
       finally:

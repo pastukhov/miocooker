@@ -155,6 +155,8 @@ def with_duration(profile: str, minutes: int) -> str:
 
 SCHEDULE_FLAG = 0x40  # byte 2: the program may be given a time to be ready
 READY_FLAG = 0x80     # byte 9: bytes 9 and 10 then say at what time of day the dish is ready
+KEEP_WARM_FLAG = 0x20  # byte 2: the program may end in the cooker keeping the dish warm
+WARMTH_FLAG = 0x80     # byte 10: this profile does, the way the app sets its switch
 MINUTES_A_DAY = 24 * 60
 
 
@@ -192,6 +194,45 @@ def with_delay(profile: str, minutes: int, now: datetime) -> str:
   data[9] = READY_FLAG | ready // 60 % 24
   data[10] = (data[10] & READY_FLAG) | ready % 60
   return _sealed(data)
+
+
+def can_keep_warm(profile: str) -> bool:
+  """Whether the cooker may keep the dish warm after the program, which the Mi Home app offers by its switch."""
+  return bool(bytes.fromhex(profile)[2] & KEEP_WARM_FLAG)
+
+
+def with_keep_warm(profile: str, on: bool) -> str:
+  """The profile with the cooker keeping the dish warm after the program, or not.
+
+  One bit of byte 10 changes, the one the minute of the ready time shares; a
+  later start keeps it. The checksum at the end covers the whole profile.
+  """
+  if not can_keep_warm(profile):
+    raise ValueError("This program cannot keep the dish warm afterwards")
+  if type(on) is not bool:
+    raise ValueError("Keeping the dish warm afterwards is on or off")
+  data = bytearray(bytes.fromhex(profile))
+  data[10] = data[10] | WARMTH_FLAG if on else data[10] & 0x7f
+  return _sealed(data)
+
+
+def keep_warm_choice(profile: str, asked: bool | None, saved: bool) -> bool | None:
+  """Whether to ask the cooker to keep the dish warm after this program.
+
+  What a command asks for comes first, else the setting the gateway saved.
+  A program that may not keep warm gets nothing, unless it was asked to.
+  """
+  if can_keep_warm(profile):
+    return saved if asked is None else asked
+  if asked is not None:
+    raise ValueError("This program cannot keep the dish warm afterwards")
+  return None
+
+
+def named_profile(group: str, program: str) -> str:
+  """The hex profile a program id stands for; a raw profile stands for itself."""
+  program = program.strip().lower()
+  return program if valid_profile_hex(program) else profile_hex(group, program)
 
 
 HOLD = Program("hold", "", "Sous-vide", "Су-вид",

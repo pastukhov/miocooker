@@ -20,6 +20,9 @@
       delay: "Начать через", ready: (time, tomorrow) => tomorrow ? `готово завтра к ${time}` : `готово к ${time}`,
       later: (length) => `старт через ${length}`,
       day: "вместе с программой дольше суток: уменьшите задержку",
+      // Short enough for the field on the desktop layout, where the list is as wide as the dial.
+      warmth: "После готовки", warmOn: "с подогревом", warmOff: "без подогрева",
+      warmthSaved: (on) => on ? "После готовки мультиварка будет поддерживать тепло." : "После готовки мультиварка не будет поддерживать тепло.",
       minutes: russian("минута", "минуты", "минут"), hours: russian("час", "часа", "часов"),
       started: (name, length) => `Запущено: ${name}${length ? ` (${length})` : ""}.`,
       stopped: "Остановлено.",
@@ -53,6 +56,8 @@
       delay: "Start in", ready: (time, tomorrow) => tomorrow ? `ready tomorrow at ${time}` : `ready at ${time}`,
       later: (length) => `starts in ${length}`,
       day: "longer than a day with the program: a shorter delay",
+      warmth: "After cooking", warmOn: "keep warm", warmOff: "do not keep warm",
+      warmthSaved: (on) => on ? "After cooking the cooker will keep the dish warm." : "After cooking the cooker will not keep the dish warm.",
       minutes: english("minute", "minutes"), hours: english("hour", "hours"),
       started: (name, length) => `Started: ${name}${length ? ` (${length})` : ""}.`,
       stopped: "Stopped.",
@@ -90,14 +95,15 @@
   const heatField = byId("temperature-field"), heatFixed = byId("temperature-fixed"), heatAmount = byId("temperature-amount");
   const heat = byId("temperature");
   const delayField = byId("delay-field"), delay = byId("delay"), delayNote = byId("delay-note");
+  const warmthField = byId("warmth-field"), warmth = byId("warmth");
   const controlTitle = byId("control-title"), fields = byId("fields");
   const setupBlock = byId("setup"), setupCode = byId("setup-code"), setupStatus = byId("setup-status");
   const setupRetry = byId("setup-retry");
   const blocked = byId("blocked");
 
-  let view = { language: "ru", programs: [], state: null, reachable: null, hold_running: null };
+  let view = { language: "ru", programs: [], state: null, reachable: null, hold_running: null, auto_keep_warm: null };
   let t = TEXT.ru, built = null, lost = false, busy = false, chosen = "", filledFor = null, laterFor = null;
-  let shown = "", shownMode = "";
+  let shown = "", shownMode = "", warmthPending = null;
 
   const set = (element, text) => {
     if (element.textContent !== text) element.textContent = text;
@@ -177,6 +183,8 @@
     set(byId("unit"), t.unit);
     set(byId("delay-label"), t.delay);
     set(byId("delay-unit"), t.unit);
+    set(byId("warmth-label"), t.warmth);
+    warmth.replaceChildren(new Option(t.warmOn, "on"), new Option(t.warmOff, "off"));
     set(start, t.start);
     set(stop, t.stop);
     document.documentElement.lang = view.language;
@@ -354,6 +362,14 @@
       laterFor = null;
     }
 
+    // Keeping warm afterwards: one saved setting for every program that may, hidden while the cooker is busy.
+    // A choice on its way to the gateway stays shown until the gateway has taken it or put it back.
+    warmthField.hidden = !(program && program.warm_after && !cooking);
+    if (!warmthField.hidden) {
+      warmth.value = (warmthPending ?? view.auto_keep_warm) === false ? "off" : "on";
+      warmth.disabled = busy || lost;
+    }
+
     stop.hidden = !(!away && state && (cooking || state.keep_warm));
     stop.disabled = busy;
     start.disabled = busy || away || !state || cooking || !program;
@@ -362,11 +378,12 @@
     blocked.hidden = !note;
   }
 
+  // Sends one command; true when the gateway took it.
   async function send(command, done) {
     busy = true;
     set(message, "");
     render();
-    let note = done;
+    let note = done, taken = false;
     try {
       const response = await fetch("/api/command", {
         method: "POST",
@@ -375,10 +392,13 @@
       });
       const body = await response.json().catch(() => null);
       if (response.ok && body && body.status === "ok") {
+        taken = true;
         if (body.state) {
           view.state = body.state;
           view.reachable = true;
         }
+        // The setting of keeping warm afterwards, as the gateway now holds it.
+        if (typeof body.auto_keep_warm === "boolean") view.auto_keep_warm = body.auto_keep_warm;
       } else {
         // The gateway names what went wrong; a rejected request or a lost connection is named here.
         const status = body ? body.status : "";
@@ -390,6 +410,7 @@
     busy = false;
     set(message, note);
     render();
+    return taken;
   }
 
   select.addEventListener("change", () => {
@@ -398,6 +419,18 @@
   });
   // The ready time under the delay follows what is typed, without waiting for the next poll.
   for (const field of [minutes, delay]) field.addEventListener("input", render);
+  // The choice of keeping warm afterwards is saved by the gateway at once, for every program to come.
+  warmth.addEventListener("change", async () => {
+    const on = warmth.value === "on";
+    warmthPending = on;
+    try {
+      await send({ action: "settings", auto_keep_warm: on }, t.warmthSaved(on));
+    } finally {
+      // The gateway's answer has replaced the setting, or the choice falls back to what was saved.
+      warmthPending = null;
+      render();
+    }
+  });
   start.addEventListener("click", () => {
     const program = view.programs.find((item) => item.id === select.value);
     if (!program || start.disabled) return;
@@ -430,6 +463,8 @@
       {
         action: "start", profile: program.id, ...(open ? { minutes: wanted } : {}),
         ...(later ? { delay: Number(later) } : {}),
+        // What the field of keeping warm shows is what goes: the gateway goes by it for this start.
+        ...(!warmthField.hidden ? { auto_keep_warm: warmth.value === "on" } : {}),
       },
       t.started(program.name, later ? t.later(length(Number(later)))
         : open && wanted !== program.minutes ? length(wanted) : ""),

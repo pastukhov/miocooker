@@ -47,10 +47,22 @@ def test_every_component_is_complete_and_unique():
   assert len(ids) == len(set(ids))
   for key, component in components.items():
     assert component["unique_id"] == f"miocooker_40313c123456_{key}"
-    assert component["platform"] in {"sensor", "binary_sensor", "button"}
+    assert component["platform"] in {"sensor", "binary_sensor", "button", "switch"}
     assert component["name"]
     if component["platform"] != "button":
       assert "value_template" in component
+
+
+def test_the_switch_of_keeping_warm_afterwards():
+  # One switch for the setting the gateway saves; on and off both reach it as the command that changes it.
+  for language, name in (("ru", "Автоподогрев"), ("en", "Auto keep warm")):
+    switch = build(language)[1]["components"]["auto_keep_warm"]
+    assert (switch["platform"], switch["name"]) == ("switch", name)
+    assert switch["command_topic"] == "home/cooker/command"
+    assert json.loads(switch["payload_on"]) == {"action": "settings", "auto_keep_warm": True}
+    assert json.loads(switch["payload_off"]) == {"action": "settings", "auto_keep_warm": False}
+    assert switch["value_template"] == "{{ 'on' if value_json.auto_keep_warm else 'off' }}"
+    assert switch["retain"] is False
 
 
 def test_buttons_send_commands():

@@ -149,8 +149,10 @@ def test_start_command(tmp_path, caplog, monkeypatch):
   caplog.set_level(logging.INFO)
 
   class Cooker:
-    async def start(self, program, minutes=None, *, delay=None):
-      calls.append((program, minutes, delay))
+    model = None
+
+    async def start(self, program, minutes=None, *, delay=None, now=None, auto_keep_warm=None):
+      calls.append((program, minutes, delay, auto_keep_warm))
       return program
 
     def close(self):
@@ -160,9 +162,26 @@ def test_start_command(tmp_path, caplog, monkeypatch):
   config = write(tmp_path)
   assert cli.main(["-c", str(config), "start", "zhuzhou", "--minutes", "120"]) == 0
   assert cli.main(["-c", str(config), "start", "kuaizhu", "--delay", "60"]) == 0
-  assert calls == [("zhuzhou", 120, None), ("kuaizhu", None, 60)]
-  assert "Started zhuzhou for 120 minutes" in caplog.text
-  assert "Started kuaizhu in 60 minutes" in caplog.text
+  # On by default: what the page of the gateway saves is what the command line goes by too.
+  assert calls == [("zhuzhou", 120, None, True), ("kuaizhu", None, 60, True)]
+  assert "Started zhuzhou for 120 minutes, keeping warm afterwards" in caplog.text
+  assert "Started kuaizhu in 60 minutes, keeping warm afterwards" in caplog.text
+  # A flag counts for that start alone.
+  assert cli.main(["-c", str(config), "start", "kuaizhu", "--no-auto-keep-warm"]) == 0
+  assert cli.main(["-c", str(config), "start", "cooking", "--delay", "30", "--auto-keep-warm"]) == 0
+  assert calls[2:] == [("kuaizhu", None, None, False), ("cooking", None, 30, True)]
+  # A program that cannot keep warm is started as it is, and is refused the choice.
+  assert cli.main(["-c", str(config), "start", "cake"]) == 0
+  assert cli.main(["-c", str(config), "start", "cake", "--no-auto-keep-warm"]) == 1
+  assert calls[4:] == [("cake", None, None, None)]
+  assert "cannot keep the dish warm" in caplog.text
+  # What the page switched off stays off here: the setting is read at every start.
+  (tmp_path / "settings.json").write_text('{"auto_keep_warm": false}', encoding="utf-8")
+  caplog.clear()
+  assert cli.main(["-c", str(config), "start", "kuaizhu"]) == 0
+  assert cli.main(["-c", str(config), "start", "kuaizhu", "--auto-keep-warm"]) == 0
+  assert calls[5:] == [("kuaizhu", None, None, False), ("kuaizhu", None, None, True)]
+  assert "Started kuaizhu, without keeping warm afterwards" in caplog.text
 
 
 def test_hold_command(tmp_path, caplog, monkeypatch):

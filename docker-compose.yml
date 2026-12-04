@@ -14,7 +14,8 @@ services:
       TZ: ${TZ:-Europe/Moscow}
     volumes:
       # Read and write: the page signs in to Xiaomi Home when no cooker is
-      # configured, and saves login.json and devices.json next to the config.
+      # configured, and saves login.json and devices.json next to the config;
+      # its choice of keeping the dish warm after a program is saved there too.
       - ./local:/config
     user: "${UID:-1000}:${GID:-1000}"
 

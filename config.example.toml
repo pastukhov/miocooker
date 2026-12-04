@@ -7,6 +7,10 @@ request_timeout = 5
 retries = 2
 # Raw profiles and arbitrary miIO commands over MQTT and the CLI.
 allow_raw = false
+# Written by the page when "After cooking" is switched: whether the programs
+# that may end in keep-warm do so. The file appears on the first switch;
+# relative names count from this file.
+settings_file = "settings.json"
 
 # Written by `miocooker login`, or by the page while no cooker is configured;
 # relative names count from this file.

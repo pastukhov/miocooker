@@ -17,6 +17,7 @@ TOPIC = re.compile(r"[\w-]+(?:/[\w-]+)*")
 TOKEN = re.compile(r"[0-9a-fA-F]{32}")
 CREDENTIALS_FILE = "login.json"
 DEVICES_FILE = "devices.json"
+SETTINGS_FILE = "settings.json"
 WEB_HOST = "127.0.0.1"
 WEB_PORT = 8098
 DID = re.compile(r"[\w.-]{1,64}")
@@ -88,6 +89,7 @@ class Config:
   discovery_prefix: str = "homeassistant"
   xiaomi_credentials: Path = Path(CREDENTIALS_FILE)
   xiaomi_devices: Path = Path(DEVICES_FILE)
+  settings_path: Path = Path(SETTINGS_FILE)
   web_enabled: bool = True
   web_host: str = WEB_HOST
   web_port: int = WEB_PORT
@@ -305,5 +307,6 @@ def load_config(path: Path) -> Config:
     home_assistant=flag(mqtt, "home_assistant", True),
     xiaomi_credentials=local_path(xiaomi.get("credentials", CREDENTIALS_FILE), "xiaomi.credentials", base),
     xiaomi_devices=devices,
+    settings_path=local_path(data.get("settings_file", SETTINGS_FILE), "settings_file", base),
     **web_settings(web),
   )

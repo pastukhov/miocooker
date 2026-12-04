@@ -175,11 +175,13 @@ class Cooker:
     return tuple(int(raw[i:i + 2], 16) for i in range(0, len(raw), 2))
 
   async def start(self, program: str, minutes: int | None = None, *, delay: int | None = None,
-                  now: datetime | None = None) -> str:
+                  now: datetime | None = None, auto_keep_warm: bool | None = None) -> str:
     """Start a built-in program id, with another duration if given, or a raw profile.
 
-    `delay` starts the program that many minutes from now instead. Returns the
-    profile sent, with its checksum computed afresh as the app does.
+    `delay` starts the program that many minutes from now instead, and
+    `auto_keep_warm` has the cooker keep the dish warm after the program, or
+    not; a program that may not is refused. Returns the profile sent, with
+    its checksum computed afresh as the app does.
     """
     program = program.strip()
     if profiles.valid_profile_hex(program):
@@ -188,6 +190,8 @@ class Cooker:
       profile = profiles.profile_hex(self.group, program.lower())
       if minutes is not None:
         profile = profiles.with_duration(profile, minutes)
+    if auto_keep_warm is not None:
+      profile = profiles.with_keep_warm(profile, auto_keep_warm)  # refuses a program that may not
     if delay is not None:
       profile = profiles.with_delay(profile, delay, now or datetime.now())
     profile = profiles.sealed(profile)

@@ -46,7 +46,7 @@ Stop with `docker compose down`. Other commands run through the same one-off ser
 
 **On a server with Docker.** Copy the project together with `local/` to the server and run `sudo sh deploy/install.sh` there: the script moves the sources to `/opt/miocooker`, builds the image, installs the `miocooker.service` unit (Docker Compose under systemd) and starts it. To update, run the script again.
 
-Without Docker the package installs with `pip install .`; [deploy/miocooker.service](deploy/miocooker.service) is a systemd example. The sign-in from the page works here too: the unit lets the gateway write to `/etc/miocooker`, where `login.json` and `devices.json` appear, so the directory has to belong to the user `miocooker`. When the sign-in is done another way, run `miocooker login` as a regular user in a separate directory, then install `config.toml` and `devices.json` into `/etc/miocooker/` owned by `root:miocooker` with mode `0640`. The gateway needs `devices.json` only; `login.json` with the account token does not have to be copied to the server.
+Without Docker the package installs with `pip install .`; [deploy/miocooker.service](deploy/miocooker.service) is a systemd example. The sign-in from the page works here too: the unit lets the gateway write to `/etc/miocooker`, where `login.json`, `devices.json` and `settings.json` (the auto keep warm setting, written by the page) appear, so the directory has to belong to the user `miocooker`. When the sign-in is done another way, run `miocooker login` as a regular user in a separate directory, then install `config.toml` and `devices.json` into `/etc/miocooker/` owned by `root:miocooker` with mode `0640`. The gateway needs `devices.json` only; `login.json` with the account token does not have to be copied to the server.
 
 ## Home Assistant
 
@@ -56,16 +56,17 @@ The gateway publishes one retained configuration `homeassistant/device/miocooker
 | --- | --- |
 | Sensors | Mode, Program, Stage, Temperature (°C), Target (°C), Time left (min), Keeping warm for (min), Duration (min), Cooking started |
 | Binary sensors | Cooking, Keep warm |
+| Switches | Auto keep warm |
 | Buttons | Start, one per program; Stop |
 
-Entity names follow the `language` setting. A start button begins the program at once; there is no separate apply step. Sous-vide and a delayed start have no entities of their own: they begin with a command published to `cooker/command` (in Home Assistant, the MQTT publish action: `hold` for sous-vide, `start` with a `delay` for a later start), and the Target sensor shows the temperature asked for while a hold runs.
+Entity names follow the `language` setting. A start button begins the program at once; there is no separate apply step. Sous-vide and a delayed start have no entities of their own: they begin with a command published to `cooker/command` (in Home Assistant, the MQTT publish action: `hold` for sous-vide, `start` with a `delay` for a later start), and the Target sensor shows the temperature asked for while a hold runs. The Auto keep warm switch is the same saved setting as the After cooking field on the page: while it is on, the programs that can end in the cooker keeping the dish warm (see [Auto keep warm](#auto-keep-warm)).
 
 ## Web interface
 
 The gateway serves one page with the cooker's state and its programs: **http://127.0.0.1:8098** on the machine running the container. The page refreshes itself every three seconds and fits a phone.
 
 - The **dial** shows what matters: the bottom temperature while the cooker waits, the time left while it cooks, how long it has kept warm. The colour of the coil is the heat: copper at rest, orange while cooking, gold while keeping warm, a grey dotted line when the cooker does not answer.
-- The **program** is chosen from one list. **Duration** shows the program's time; where the cooker lets it be changed (Congee, Cake, Yoghurt, Cooking, Keep warm and Reheat rice), the field takes a value within the program's range. The programs the cooker can schedule have one more field, **Start in**: the minutes until the start, empty for now; the time the dish is ready is shown under it. One **Start** button begins what is chosen; **Stop** stops at once.
+- The **program** is chosen from one list. **Duration** shows the program's time; where the cooker lets it be changed (Congee, Cake, Yoghurt, Cooking, Keep warm and Reheat rice), the field takes a value within the program's range. The programs the cooker can schedule have one more field, **Start in**: the minutes until the start, empty for now; the time the dish is ready is shown under it. The programs that can end in keep-warm have one more field, **After cooking**: keep warm or do not keep warm. It is one saved setting of the gateway, not a parameter of a single start; see [Auto keep warm](#auto-keep-warm). One **Start** button begins what is chosen; **Stop** stops at once.
 - **Sous-vide** is the last item of the same list: the cooker keeps the water at a set temperature for a set time. Besides the duration it has a **Temperature** field. While the hold runs, the line under the dial names the target and the bottom temperature; see [Sous-vide](#sous-vide).
 - Only the built-in programs start from the page. Raw profiles and arbitrary miIO commands stay with MQTT and the command line.
 - The language of the page and the program names follow `language` and match what Home Assistant shows.
@@ -95,6 +96,8 @@ mosquitto_pub -h mqtt.example.net -t cooker/command -m '{"action":"start","profi
 mosquitto_pub -h mqtt.example.net -t cooker/command -m '{"action":"start","profile":"zhuzhou","minutes":120}'
 mosquitto_pub -h mqtt.example.net -t cooker/command -m '{"action":"start","profile":"kuaizhu","delay":120}'
 mosquitto_pub -h mqtt.example.net -t cooker/command -m '{"action":"hold","temperature":60,"minutes":90}'
+mosquitto_pub -h mqtt.example.net -t cooker/command -m '{"action":"start","profile":"cooking","auto_keep_warm":false}'
+mosquitto_pub -h mqtt.example.net -t cooker/command -m '{"action":"settings","auto_keep_warm":false}'
 mosquitto_pub -h mqtt.example.net -t cooker/command -m '{"action":"stop"}'
 mosquitto_pub -h mqtt.example.net -t cooker/command -m '{"action":"status"}'
 mosquitto_sub -t cooker/result -C 1
@@ -102,15 +105,16 @@ mosquitto_sub -t cooker/result -C 1
 
 | Command field | Purpose |
 | --- | --- |
-| `action` | `start`, `stop`, `status` or `hold` (sous-vide). `raw` only with `allow_raw = true`. |
+| `action` | `start`, `stop`, `status`, `hold` (sous-vide) or `settings` (a setting of the gateway). `raw` only with `allow_raw = true`. |
 | `profile` | A program id from the table below, for `start`. |
 | `minutes` | The duration in minutes. For `start` with a built-in `profile` it is optional, within the range in the table below; for `hold` it is required. |
 | `delay` | How many minutes to put the start off. For `start`, optional; only for the programs of [Delayed start](#delayed-start). |
+| `auto_keep_warm` | Whether to keep the dish warm after the program: `true` or `false`. For `start`, optional and counted for that start alone, only for the programs of [Auto keep warm](#auto-keep-warm). For `settings`, the only field: it changes the saved setting of the gateway. |
 | `temperature` | The water temperature in °C. For `hold`. |
 | `profile_hex` | A profile of 228 or 242 hexadecimal characters. Only with `allow_raw = true`. |
 | `request_id` | Optional label echoed back in `cooker/result`. |
 
-The reply looks like `{"request_id":"r1","action":"start","ok":true,"error":null,"state":{…}}`. On failure `ok` is `false` and `state` may be `null`.
+The reply looks like `{"request_id":"r1","action":"start","ok":true,"error":null,"state":{…}}`. On failure `ok` is `false` and `state` may be `null`. After a `start` that keeps warm or not, and after `settings`, the reply carries an `auto_keep_warm` field with the value the gateway went by; for `settings` `state` is always `null`, since the cooker is not asked about that command, and the changed state is published to `cooker/state` at once.
 
 Fields of `cooker/state`:
 
@@ -127,6 +131,7 @@ Fields of `cooker/state`:
 | `delay`, `ready_time` | Minutes left until a scheduled start and the time the dish will be ready, `HH:MM`. Only in the mode `precook`. |
 | `start_time`, `started_at` | Cooking start as `HH:MM` and as a full timestamp. |
 | `cooking`, `keep_warm`, `finished` | State flags. |
+| `auto_keep_warm` | The saved auto keep warm setting: `true` or `false`. In every state from the first one on; `cooker/state` is published when the setting changes too. |
 | `updated_at` | Time of the last poll. |
 
 ## Python
@@ -139,6 +144,7 @@ from miocooker.sync import connect
 cooker = connect(config="local/config.toml")      # or connect("192.0.2.10", "token")
 print(cooker.state()["mode_label"])
 cooker.start("kuaizhu")
+cooker.start("cooking", auto_keep_warm=False)  # to cook and stop, with no keep-warm after
 cooker.hold(63, 90)  # sous-vide: the bottom sensor at 63 °C (about 71 °C in the water)
 cooker.stop()
 ```
@@ -155,11 +161,14 @@ async def main():
     print(await read_state(cooker, "en"))
     await cooker.start("kuaizhu")
     await cooker.start("zhuzhou", 120, delay=60)  # congee for two hours, to begin in an hour
+    await cooker.start("cooking", auto_keep_warm=False)  # with no keep-warm after
     await cooker.hold(63, 90)  # sous-vide: the bottom sensor at 63 °C (about 71 °C in the water)
     cooker.close()
 
 asyncio.run(main())
 ```
+
+The saved auto keep warm setting does not reach the Python interface: without `auto_keep_warm` a program goes with the choice its profile carries.
 
 A script in any language can publish to `cooker/command` and wait for `cooker/result` carrying its `request_id`; the start then goes through the same gateway.
 
@@ -171,6 +180,7 @@ miocooker -c local/config.toml programs        # available programs
 miocooker -c local/config.toml start kuaizhu
 miocooker -c local/config.toml start zhuzhou --minutes 120
 miocooker -c local/config.toml start kuaizhu --delay 120   # to begin in two hours
+miocooker -c local/config.toml start kuaizhu --no-auto-keep-warm   # no keep-warm after, this start only
 miocooker -c local/config.toml hold --temperature 60 --minutes 90  # sous-vide
 miocooker -c local/config.toml stop
 miocooker -c local/config.toml temp-history    # temperatures recorded while cooking
@@ -198,7 +208,7 @@ The ids are the same for every model. Quick rice exists on `press1/press2` only.
 | `sweet_rice` | Glutinous rice | 70 minutes (75 on `press1/press2`) |
 | `quick_rice` | Express rice | 30 minutes |
 
-The times come from the headers of the factory profiles. The rice programs are fixed; for the others the Mi Home app picks a time within the range given, and `minutes` does the same. Sous-vide is neither a factory program nor an id for `start`: it is a separate command, described in [Sous-vide](#sous-vide) below.
+The times come from the headers of the factory profiles. The rice programs are fixed; for the others the Mi Home app picks a time within the range given, and `minutes` does the same. Sous-vide is neither a factory program nor an id for `start`: it is a separate command, described in [Sous-vide](#sous-vide). Both rice programs, congee, glutinous rice, reheated rice and cooking can end in the cooker keeping the dish warm for up to 24 hours more: see [Auto keep warm](#auto-keep-warm).
 
 ## Delayed start
 
@@ -207,6 +217,24 @@ Both rice programs, congee, reheated rice, cooking (express rice on `press1/pres
 **How it works.** The Mi Home app and the cooker take a delayed start as a time to be ready: the header of the profile carries the hours and minutes of the day when the dish is to be done (two bytes after the program time, with the top bit as the switch), and the cooker begins by itself one program duration before that moment. miocooker computes that time from its own clock, so the clock has to be right; the start never comes earlier than asked, but may come a minute later. A time of day that has passed is the next day's, on the cooker as in the Mi Home app, so congee can be set in the evening for the morning. The delay and the program together have to fit in a day: a longer one the cooker would take for a short one, and such a command is refused.
 
 **What is verified** on `chunmi.cooker.normal2` (3 December 2026, water in the pot): the cooker went into the mode "Scheduled" and switched on by itself at the minute computed (its clock runs about 40 seconds ahead of the gateway's, so the start fell in the same minute, a little before the computed second); Stop cancels the wait; a ready time that had already passed did not start it at once — it kept waiting for the next day. While the cooker waits, `delay` in the state is the minutes until the start and `ready_time` the time to be ready. Remember that the cooker switches on by itself, perhaps when nobody is around: there has to be something to cook in the pot.
+
+## Auto keep warm
+
+The cooker can end both rice programs, congee, cooking, glutinous rice and reheated rice — and Express rice on `press1/press2` — by keeping the dish warm for up to 24 hours more. In Mi Home that is the switch "Automatically keep warm" on the start screen. Cake, Yoghurt and Keep warm cannot do it, and sous-vide stops by itself.
+
+**On the page** such programs have an **After cooking** field: keep warm or do not keep warm. It is one setting of the gateway for every program, and it is on by default. A change is saved at once: the field is not reset when another program is chosen, and it stays the same after the page is reloaded and the gateway restarted. While the cooker cooks, the field is hidden. What the field shows is what goes with the start. The setting can be changed while the cooker does not answer, too: it lives in the gateway, not in the cooker.
+
+**Over MQTT** the setting is changed by `{"action":"settings","auto_keep_warm":false}` on `cooker/command`; the updated state with its `auto_keep_warm` field is published to `cooker/state` at once. The `auto_keep_warm` field of a `start` command counts for that start alone: `{"action":"start","profile":"cooking","auto_keep_warm":false}`. For a program that cannot keep warm the field is an error whatever its value; by itself the setting simply does not apply to such programs.
+
+**In Home Assistant** it is the Auto keep warm switch. **On the command line** it is flags for one start: `miocooker start kuaizhu --no-auto-keep-warm` or `--auto-keep-warm`; without a flag the saved setting applies.
+
+**What changes.** The factory profiles carry the choice already: keep-warm is on for Rice, Quick rice (`kuaizhu`), Congee and Glutinous rice, and off for Reheat rice and Cooking. miocooker used to send the profiles as they are, so the last two programs stopped. Now, as in Mi Home, the setting is on by default: reheated rice and cooking end in keep-warm too, until it is switched off. So with the default setting the cooker does not cool down by itself after these programs: the dish may be kept warm for up to a day.
+
+**How it works.** Two bits of the profile header are responsible. Byte 2 says whether the program may end in keep-warm at all: the Mi Home app reads it to decide whether to show its switch, and so does the gateway. Byte 10 says whether keep-warm is on in this profile: the app sets or clears it, and the gateway does the same before sending, computing the checksum again. The choice combines with another duration and with a delayed start. The choice for starts made at the cooker's own panel is stored by Mi Home with a command of its own; miocooker does not send it and does not change that choice.
+
+**Where it is stored.** In `local/settings.json` next to the configuration (`/config/settings.json` in the container): `{"auto_keep_warm": false}`. The file appears on the first change; another path is set with `settings_file` in the configuration. Without the file, and with an unreadable one, the setting counts as on.
+
+**What is verified.** Both bits and their meaning were read in the Mi Home rice cooker plugin and in the factory profiles; the field on the page, the commands, the settings file and the Home Assistant discovery are covered by tests over a stub. **Not verified on the device:** that with the bit on the cooker really goes into keep-warm after Cooking (its factory profile has it off), and that with the bit off it stops after Quick rice, `kuaizhu` (its factory profile has it on). Until that is done, do not rely on the setting being off where it matters.
 
 ## Sous-vide
 
@@ -230,9 +258,11 @@ Environment variables override the TOML file and are read from `local/endpoints.
 | `MIOCOOKER_MQTT_HOST`, `MIOCOOKER_MQTT_PORT`, `MIOCOOKER_MQTT_TLS` | Broker address, port and TLS (`true` or `false`). |
 | `MIOCOOKER_MQTT_USERNAME`, `MIOCOOKER_MQTT_PASSWORD` | Broker authentication. |
 
-The TOML settings are described in [config.example.toml](config.example.toml): `name`, `language` (`ru` or `en`), poll intervals, `allow_raw`, `[xiaomi]`, `[cooker]` (`sensor_slope` and `sensor_intercept` for sous-vide among its settings), `[mqtt]`, `[web]`.
+The TOML settings are described in [config.example.toml](config.example.toml): `name`, `language` (`ru` or `en`), poll intervals, `allow_raw`, `settings_file`, `[xiaomi]`, `[cooker]` (`sensor_slope` and `sensor_intercept` for sous-vide among its settings), `[mqtt]`, `[web]`.
 
 `[xiaomi]` names the two files the sign-in writes, whether it is `miocooker login` or the setup page: `credentials` (the account sign-in, `login.json`) and `devices` (the cookers with their tokens, `devices.json`). Relative names count from the configuration file. A `[cooker]` section without `ip` and `token` takes the cooker from `devices.json`; with several cookers choose one with `did`. The cloud region is read from the redirect that follows the sign-in; there is nothing to configure.
+
+`settings_file` is the file the gateway saves the [auto keep warm](#auto-keep-warm) setting to, the one switched on the page: `settings.json`, with the same rule for relative names. It holds no tokens.
 
 `allow_raw = true` unlocks two things: starting an arbitrary hex profile and any miIO command through `{"action":"raw","method":…,"params":[…]}`. An invalid profile or command can change the cooker's settings, so both stay closed by default.
 
@@ -247,7 +277,7 @@ The TOML settings are described in [config.example.toml](config.example.toml): `
 - The gateway starts again once the page has found the cooker, so it needs a restart policy: `restart: unless-stopped` in Compose (already in `docker-compose.yml`) or `Restart=always` in a systemd unit.
 - A busy cooker often does not answer `miio.info`. The gateway copes: the model comes from the configuration, the MAC from the configuration or the ARP table, and `miio.info` is retried every 10 minutes until it succeeds.
 - The temperature is the reading of the bottom sensor as the cooker reports it with its state. Yoghurt and sous-vide record none of it into the history, so `temp-history` is empty during a sous-vide: read `temperature` in the state instead.
-- Custom temperature curves are not supported; a profile taken from the app can be sent as `profile_hex`, [sous-vide](#sous-vide) keeps a constant temperature, and a start can be [put off](#delayed-start). The duration of a factory program is changed the way Mi Home changes it: two time bytes in the header are rewritten and the checksum is computed again. For sous-vide this is verified on the device (three minutes, stopped by itself); for factory programs it is not: start a program with another duration and compare the time on the display. The checksum is now always computed again before sending: two factory profiles (`refan`, `sweet_rice`) carry a wrong one in the source data.
+- Custom temperature curves are not supported; a profile taken from the app can be sent as `profile_hex`, [sous-vide](#sous-vide) keeps a constant temperature, a start can be [put off](#delayed-start), and keep-warm after a program can be [left on or taken off](#auto-keep-warm). The duration of a factory program is changed the way Mi Home changes it: two time bytes in the header are rewritten and the checksum is computed again. For sous-vide this is verified on the device (three minutes, stopped by itself); for factory programs it is not: start a program with another duration and compare the time on the display. The choice of keep-warm after a program has not been tried on the device either. The checksum is now always computed again before sending: two factory profiles (`refan`, `sweet_rice`) carry a wrong one in the source data.
 - The gateway cannot tell whether the lid is open or whether there is food inside. Starting a program heats the appliance.
 
 ## Development

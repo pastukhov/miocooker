@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
 import asyncio
 import json
+import tempfile
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 from types import SimpleNamespace
@@ -18,11 +20,14 @@ async def test_start_command():
   assert result["ok"] is True and result["error"] is None
   assert (result["action"], result["request_id"], result["program"]) == ("start", "r1", "kuaizhu")
   assert result["profile"] == profiles.profile_hex("MODEL_NORMAL_GROUP1", "kuaizhu")
-  assert cooker.calls[0] == ("start", result["profile"], None)
+  # The saved setting rides along, on by default; the factory profile of this program keeps warm anyway.
+  assert cooker.calls[0] == ("start", result["profile"], None, None, True)
+  assert result["auto_keep_warm"] is True
   # The state is refreshed right after the command.
   assert broker.to(bridge.topics.state) == [result["state"]]
   assert broker.published[0] == (bridge.topics.state, result["state"], True)
   assert result["state"]["keep_warm"] is True
+  assert result["state"]["auto_keep_warm"] is True
 
 
 async def test_stop_and_status_commands():
@@ -59,7 +64,7 @@ async def test_start_with_another_duration():
   bridge, cooker, broker = make_bridge()
   result = await bridge._execute(broker, b'{"action":"start","profile":"zhuzhou","minutes":120}')
   assert (result["ok"], result["program"], result["minutes"]) == (True, "zhuzhou", 120)
-  assert cooker.calls[0] == ("start", result["profile"], 120)
+  assert cooker.calls[0] == ("start", result["profile"], 120, None, True)
   # The number must be whole; the range is the cooker client's to check.
   for minutes in ('"120"', "120.5", "true", "[120]"):
     result = await bridge._execute(
@@ -76,7 +81,7 @@ async def test_start_with_a_delay():
   result = await bridge._execute(broker, b'{"action":"start","profile":"kuaizhu","delay":120}')
   assert (result["ok"], result["program"], result["delay"]) == (True, "kuaizhu", 120)
   factory = profiles.profile_hex("MODEL_NORMAL_GROUP1", "kuaizhu")
-  assert cooker.calls[0] == ("start", factory, None, 120)
+  assert cooker.calls[0] == ("start", factory, None, 120, True)
   assert result["profile"] == profiles.with_delay(factory, 120, cooker.clock)
   assert bytes.fromhex(result["profile"])[9] & 0x80  # the flag of a later start
   # The state read afterwards says the cooker waits for the start, and when the dish is ready.
@@ -137,6 +142,81 @@ async def test_hold_needs_whole_numbers_in_range():
   result = await bridge._execute(broker, b'{"action":"hold","temperature":60,"minutes":2000}')
   assert result["ok"] is False and "1 to 720" in result["error"]
   assert bridge.hold is None and cooker.calls == []
+
+
+async def test_keeping_warm_afterwards_is_a_saved_setting(tmp_path):
+  path = tmp_path / "settings.json"
+  bridge, cooker, broker = make_bridge(settings_path=path)
+  assert bridge.auto_keep_warm is True and not path.exists()
+  # On by default, as in Mi Home: cooking ends in keep warm too, where its factory profile does not.
+  result = await bridge._execute(broker, b'{"action":"start","profile":"cooking"}')
+  factory = profiles.profile_hex("MODEL_NORMAL_GROUP1", "cooking")
+  assert bytes.fromhex(factory)[10] & 0x80 == 0
+  assert (result["ok"], result["auto_keep_warm"]) == (True, True)
+  assert result["profile"] == profiles.with_keep_warm(factory, True)
+  assert cooker.calls[0] == ("start", factory, None, None, True)
+  assert result["state"]["auto_keep_warm"] is True
+  # A program that may not keep warm is started as it is.
+  cooker.calls.clear()
+  result = await bridge._execute(broker, b'{"action":"start","profile":"cake"}')
+  assert "auto_keep_warm" not in result and result["profile"] == profiles.profile_hex("MODEL_NORMAL_GROUP1", "cake")
+  assert cooker.calls[0] == ("start", result["profile"], None)
+  # Switched off, as the page does: saved, published, and every start that may ends without keeping warm.
+  cooker.calls.clear()
+  result = await bridge._execute(broker, b'{"action":"settings","auto_keep_warm":false}')
+  assert (result["ok"], result["action"], result["auto_keep_warm"]) == (True, "settings", False)
+  assert json.loads(path.read_text(encoding="utf-8")) == {"auto_keep_warm": False}
+  assert bridge.auto_keep_warm is False and cooker.calls == []  # the setting is the gateway's own
+  states = broker.to(bridge.topics.state)
+  assert states[-1]["auto_keep_warm"] is False and states[-2]["auto_keep_warm"] is True
+  result = await bridge._execute(broker, b'{"action":"start","profile":"kuaizhu"}')
+  factory = profiles.profile_hex("MODEL_NORMAL_GROUP1", "kuaizhu")
+  assert bytes.fromhex(factory)[10] & 0x80  # the factory profile would keep warm
+  assert (result["auto_keep_warm"], result["profile"]) == (False, profiles.with_keep_warm(factory, False))
+  assert cooker.calls[-2] == ("start", factory, None, None, False)
+  # A value asked for in a command counts for that start alone and leaves the setting as it was.
+  result = await bridge._execute(broker, b'{"action":"start","profile":"kuaizhu","auto_keep_warm":true}')
+  assert (result["auto_keep_warm"], result["profile"]) == (True, profiles.with_keep_warm(factory, True))
+  assert bridge.auto_keep_warm is False and json.loads(path.read_text(encoding="utf-8")) == {"auto_keep_warm": False}
+  # Like any command, it may carry a label for its result.
+  result = await bridge._execute(broker, b'{"action":"settings","auto_keep_warm":true,"request_id":"r2"}')
+  assert (result["ok"], result["request_id"], result["auto_keep_warm"]) == (True, "r2", True)
+  assert bridge.auto_keep_warm is True
+  # A gateway started again reads the file.
+  again, _, _ = make_bridge(settings_path=path)
+  assert again.auto_keep_warm is True
+  # Only true or false, only for a program that may keep warm; a malformed command changes nothing.
+  cooker.calls.clear()
+  for payload in (
+    b'{"action":"start","profile":"kuaizhu","auto_keep_warm":"false"}',
+    b'{"action":"start","profile":"kuaizhu","auto_keep_warm":1}',
+    b'{"action":"start","profile":"cake","auto_keep_warm":true}',
+    b'{"action":"hold","auto_keep_warm":true}',
+    b'{"action":"settings"}',
+    b'{"action":"settings","auto_keep_warm":"false"}',
+    b'{"action":"settings","auto_keep_warm":false,"profile":"cake"}',
+  ):
+    result = await bridge._execute(broker, payload)
+    assert result["ok"] is False, payload
+  assert cooker.calls == [] and json.loads(path.read_text(encoding="utf-8")) == {"auto_keep_warm": True}
+  assert bridge.auto_keep_warm is True
+
+
+async def test_the_setting_changes_while_the_cooker_is_away(tmp_path):
+  bridge, cooker, broker = make_bridge(settings_path=tmp_path / "settings.json")
+  await bridge._publish_state(broker, cooker.value)
+  cooker.fail = True
+  cooker.calls.clear()
+  result = await bridge._execute(broker, b'{"action":"settings","auto_keep_warm":false}')
+  # Nothing is asked of the cooker, so its absence does not delay the answer; the last state goes out anew.
+  assert (result["ok"], result["state"], cooker.calls) == (True, None, [])
+  assert broker.to(bridge.topics.state)[-1]["auto_keep_warm"] is False
+  assert broker.to(bridge.topics.state)[-1]["keep_warm"] is True
+  # A file that cannot be written leaves the setting alone, and names the failure.
+  bridge, cooker, broker = make_bridge(settings_path=Path(tempfile.mkdtemp()) / "missing" / "settings.json")
+  result = await bridge._execute(broker, b'{"action":"settings","auto_keep_warm":false}')
+  assert (result["ok"], result["error"]) == (False, "The setting cannot be saved to settings.json (FileNotFoundError)")
+  assert bridge.auto_keep_warm is True
 
 
 async def test_a_program_replaces_the_hold():

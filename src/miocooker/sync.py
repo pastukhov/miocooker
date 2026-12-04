@@ -69,10 +69,12 @@ class SyncCooker:
   def temperature_history(self) -> tuple[int, ...]:
     return self._run(lambda cooker: cooker.temperature_history())
 
-  def start(self, program: str, minutes: int | None = None, *, delay: int | None = None) -> str:
+  def start(self, program: str, minutes: int | None = None, *, delay: int | None = None,
+            auto_keep_warm: bool | None = None) -> str:
     """Start a built-in program id (`kuaizhu`, `cake`, ...), optionally with another
-    duration or that many minutes from now, or a hex profile."""
-    return self._run(lambda cooker: cooker.start(program, minutes, delay=delay))
+    duration, that many minutes from now, or keeping the dish warm afterwards or not,
+    or a hex profile."""
+    return self._run(lambda cooker: cooker.start(program, minutes, delay=delay, auto_keep_warm=auto_keep_warm))
 
   def hold(self, target: int, minutes: int) -> str:
     """Keep the bottom sensor near `target` °C for `minutes`; the cooker ends by itself."""
