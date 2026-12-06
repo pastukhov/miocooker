@@ -177,7 +177,10 @@
 
   function buildPrograms() {
     select.replaceChildren(
-      new Option(t.choose, ""), ...view.programs.map((program) => new Option(program.name, program.id)));
+      // By name, in the page's language: the recipes would otherwise come in the groups they are built in.
+    new Option(t.choose, ""), ...[...view.programs]
+      .sort((one, other) => one.name.localeCompare(other.name, view.language || undefined))
+      .map((program) => new Option(program.name, program.id)));
     set(byId("control-title"), t.control);
     set(programLabel, t.program);
     set(byId("duration-label"), t.duration);
