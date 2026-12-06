@@ -15,6 +15,7 @@ from .bridge import BridgeError
 ON = "devices.capabilities.on_off"
 MODE = "devices.capabilities.mode"
 RANGE = "devices.capabilities.range"
+NAMED_RECIPES = {"refan": "Разогрев риса", "sweet_rice": "Клейкий рис"}
 DURATIONS = dict(zip(("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"),
                      (30, 45, 60, 90, 120, 180, 240, 360, 480, 720), strict=True))
 IDLE = frozenset({"waiting", "finish", "finisha", "cancel"})
@@ -117,7 +118,17 @@ class Adapter:
     self.duration_mode = None
 
   def available_programs(self):
-    return {key: value for key, value in sorted(self.config.programs.items()) if value in self.catalog}
+    return {key: value for key, value in sorted(self.config.programs.items()) if value in self.catalog and value not in NAMED_RECIPES}
+
+  def recipe_ids(self):
+    return {f"{self.config.device_id}-{profile}": profile for profile in NAMED_RECIPES
+            if profile in self.config.programs.values() and profile in self.catalog}
+
+  def recipe_descriptions(self):
+    return [{"id": device_id, "name": NAMED_RECIPES[profile], "type": "devices.types.switch",
+             "description": "Запуск программы мультиварки. Для остановки выключите мультиварку.",
+             "capabilities": [{"type": ON, "retrievable": True, "reportable": False}]}
+            for device_id, profile in self.recipe_ids().items()]
 
   def live_catalog(self, view):
     if not isinstance(view, dict) or view.get("setup") is not None:
@@ -233,9 +244,19 @@ class Adapter:
     return self.description(), state
 
   async def query(self, devices):
-    view = await self.view() if any(d["id"] in (self.config.device_id, self.duration_id) for d in devices) else None
+    view = await self.view() if any(d["id"] in (self.config.device_id, self.duration_id) or
+                                    d["id"].startswith(self.config.device_id + "-") for d in devices) else None
+    recipes = self.recipe_ids()
     result = []
     for item in devices:
+      if item["id"] in recipes:
+        if self.online(view):
+          state = view["state"]
+          active = state["cooking"] and state.get("program") == recipes[item["id"]]
+          result.append({"id": item["id"], "capabilities": [capability(ON, "on", active)]})
+        else:
+          result.append({"id": item["id"], "error_code": "DEVICE_UNREACHABLE"})
+        continue
       if item["id"] == self.duration_id and "vacuum" in self.available_programs() and self.online(view):
         mode = self.duration_mode if self.selected_until > time.monotonic() else None
         result.append({"id": self.duration_id, "capabilities": [capability(MODE, "program", mode)] if mode else []})
@@ -275,7 +296,7 @@ class Adapter:
           if claimed == "previous":
             return previous or [answer(item, "HUMAN_INVOLVEMENT_NEEDED") for item in devices]
           result = []
-          if len(devices) > 1 and any(item["id"] == self.duration_id for item in devices):
+          if len(devices) > 1 and any(item["id"].startswith(self.config.device_id + "-") for item in devices):
             # Two devices in a scene have no guaranteed execution order.
             result = [answer(item, "INVALID_ACTION") for item in devices]
             self.journal.finish(request_id, result)
@@ -285,7 +306,8 @@ class Adapter:
               code = await self._set_duration(item, authorized)
               result.append(answer(item, code))
               continue
-            if item["id"] != self.config.device_id:
+            if item["id"] != self.config.device_id and item["id"] not in {
+                f"{self.config.device_id}-{profile}" for profile in NAMED_RECIPES}:
               result.append(answer(item, "DEVICE_NOT_FOUND"))
               continue
             code = await self._action(item, deadline, authorized)
@@ -340,6 +362,13 @@ class Adapter:
         values[key] = value
     power, program = values.get((ON, "on")), values.get((MODE, "program"))
     adjustment = values.get((RANGE, "temperature"))
+    recipe = None
+    if item["id"] != self.config.device_id:
+      recipe = item["id"].removeprefix(self.config.device_id + "-")
+      if recipe not in self.config.programs.values():
+        return "DEVICE_NOT_FOUND"
+      if len(values) != 1 or power is not True:
+        return "INVALID_ACTION"
     if power is False and (program is not None or adjustment is not None):
       return "INVALID_ACTION"
     if power is True and not self.config.allow_start:
@@ -352,6 +381,11 @@ class Adapter:
     if not self.online(view):
       return "DEVICE_UNREACHABLE"
     offered = self.available_programs()
+    if recipe is not None:
+      if recipe not in self.catalog:
+        return "DEVICE_NOT_FOUND"
+      offered = {recipe: recipe}
+      program = recipe
     if program is not None and program not in offered:
       return "INVALID_VALUE"
     if power is not False:

@@ -154,9 +154,11 @@ async def test_ten_programs_and_guarded_sous_vide(stack):
   from miocooker import profiles
 
   data = await (await stack.client.get("/v1.0/user/devices")).json()
-  cooker, duration = data["payload"]["devices"]
+  cooker, duration, reheat, sticky = data["payload"]["devices"]
+  assert [reheat["name"], sticky["name"]] == ["Разогрев риса", "Клейкий рис"]
   programs = next(c["parameters"]["modes"] for c in cooker["capabilities"] if c["type"] == MODE)
-  assert len(programs) == 10 and {"value": "vacuum"} in programs
+  assert not {"one", "two"} & {mode["value"] for mode in programs}
+  assert len(programs) == 8 and {"value": "vacuum"} in programs
 
   def action(device, kind, instance, value):
     return {"payload": {"devices": [{"id": device, "capabilities": [
@@ -177,3 +179,15 @@ async def test_ten_programs_and_guarded_sous_vide(stack):
   starts = [r for r in stack.fake.requests if r["method"] == "set_start"]
   assert [r["params"] for r in starts] == [[profiles.hold_profile(
     stack.bridge.cooker.group, stack.bridge.config.hold_band(60), 90)]]
+
+@pytest.mark.parametrize("profile", ["refan", "sweet_rice"])
+async def test_named_recipe_starts_only_its_profile_on_emulator(stack, profile):
+  from miocooker import profiles
+  body = {"payload": {"devices": [{"id": DEVICE_ID + "-" + profile, "capabilities": [
+    {"type": ON, "state": {"instance": "on", "value": True}}]}]}}
+  stack.fake.outcomes["get_prop"] = [WAITING, RUNNING]
+  assert outcomes(await act(stack.client, "named", body)) == [{"status": "DONE"}]
+  assert outcomes(await act(stack.client, "named", body)) == [{"status": "DONE"}]
+  starts = [r for r in stack.fake.requests if r["method"] == "set_start"]
+  expected = profiles.profile_hex(stack.bridge.cooker.group, profile)
+  assert [r["params"] for r in starts] == [[profiles.sealed(profiles.with_keep_warm(expected, False))]]

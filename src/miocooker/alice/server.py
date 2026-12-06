@@ -191,6 +191,8 @@ def create_app(config, *, background=True):
     devices = [device]
     if any(mode["value"] == "vacuum" for mode in modes):
       devices.append(request.app[ADAPTER].duration_description())
+    devices.extend(request.app[ADAPTER].recipe_descriptions())
+    LOG.info("Discovery devices: %s", ", ".join(d["name"] for d in devices))
     return envelope(request, user_id=config.user_id, devices=devices)
 
   async def query(request):
