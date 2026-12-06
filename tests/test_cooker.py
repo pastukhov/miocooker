@@ -56,6 +56,17 @@ def test_program_for_menu():
   assert profiles.program_for_menu("abcd") is None
 
 
+def test_every_program_says_what_it_is_for():
+  # One line for the cook in both languages, short enough for the note under the list
+  # on the page: two lines where the list is as wide as the dial, so the fields below stand still.
+  offered = {name for programs in profiles.PROFILES.values() for name in programs}
+  offered |= {profiles.HOLD.id, *profiles.HOLD_RECIPES, *profiles.CHAIN_RECIPES}
+  assert offered == set(profiles.PROGRAMS) | {profiles.HOLD.id}
+  for program in (*profiles.PROGRAMS.values(), profiles.HOLD):
+    for text in (program.description, program.description_ru):
+      assert text == text.strip() and "\n" not in text and 0 < len(text) <= 60, (program.id, text)
+
+
 def test_model_groups():
   assert profiles.group_for_model("chunmi.cooker.normal2") == "MODEL_NORMAL_GROUP1"
   assert profiles.group_for_model("chunmi.cooker.normal3") == "MODEL_NORMAL_GROUP2"

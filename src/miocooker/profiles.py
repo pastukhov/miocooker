@@ -36,29 +36,34 @@ class Program:
   description_ru: str
 
 
+# A description is one line for the cook: what the program is for and, where it has
+# a neighbour much like it, what tells them apart. The page shows it under the list,
+# next to the time and the temperature, so it names the dish instead of repeating them.
 PROGRAMS = {
   "jingzhu": Program("jingzhu", "0001", "Jingzhu", "Рис (обычный)",
-                     "60 minutes cooking for tasty rice", "60 минут, рассыпчатый рис"),
+                     "Plain white rice: the standard program, an hour", "Обычный белый рис: программа на час"),
   "kuaizhu": Program("kuaizhu", "0002", "Kuaizhu", "Рис (быстрый)",
-                     "Quick 40 minutes cooking", "40 минут, быстрый рецепт"),
+                     "The same rice, faster: 40 minutes instead of an hour",
+                     "Тот же рис, но быстрее: 40 минут вместо часа"),
   "zhuzhou": Program("zhuzhou", "0003", "Zhuzhou", "Каша",
-                     "Cooking on slow fire from 40 minutes to 4 hours",
-                     "Каша на медленном огне, 40 минут – 4 часа"),
+                     "Porridge from rice and other grains, on a low heat",
+                     "Каша из риса и других круп на слабом нагреве"),
   "baowen": Program("baowen", "0004", "Baowen", "Подогрев",
-                     "Keeping warm at 73 degrees", "Поддержание 73 °C"),
+                    "Keeps a ready dish warm at 73 °C", "Держит готовое блюдо тёплым при 73 °C"),
   "cake": Program("cake", "0100", "Cake", "Торт",
-                  "Baking for 40-60 minutes", "Выпечка, 40–60 минут"),
+                  "Baking in the bowl: sponge cake, muffin, pie", "Выпечка в чаше: бисквит, кекс, пирог"),
   "yoghurt": Program("yoghurt", "0101", "Yoghurt", "Йогурт",
-                     "6-12 hours for yogurt fermentation", "Сквашивание йогурта, 6–12 часов"),
+                     "Holds about 40 °C while the yogurt sets", "Держит около 40 °C, пока йогурт сквашивается"),
   "refan": Program("refan", "0102", "Refan", "Разогрев риса",
-                   "Cooking rice at 90 degrees", "Разогрев готового риса при 90 °C"),
+                   "Reheats cooked rice that has gone cold", "Разогревает готовый остывший рис"),
   "cooking": Program("cooking", "0103", "Soup", "Суп",
-                     "Steaming at 100 degrees", "Варка и приготовление на пару при 100 °C"),
+                     "Soups and broths; steamed vegetables, fish or patties",
+                     "Супы и бульоны; на пару — овощи, рыба, котлеты"),
   "sweet_rice": Program("sweet_rice", "0104", "Sweet rice", "Клейкий рис",
-                        "70 minutes cooking to preserve taste of the food",
-                        "70 минут для клейкого риса"),
+                        "Sticky rice for sushi, rolls and Asian dishes",
+                        "Липкий рис для суши, роллов и азиатских блюд"),
   "quick_rice": Program("quick_rice", "0105", "Quick rice", "Рис экспресс",
-                        "Cooking for 30 minutes", "30 минут"),
+                        "The quickest way to cook rice: half an hour", "Самый быстрый способ сварить рис: полчаса"),
 }
 PROGRAM_BY_MENU = {program.menu: program for program in PROGRAMS.values()}
 
@@ -160,13 +165,18 @@ PRESETS = {
   "macaroni": ("cooking", 12), "pasta": ("cooking", 10), "pizza": ("cake", 50),
 }
 PROGRAMS.update({
-  "steam": Program("steam", "0103", "Steam", "На пару", "Use the steam basket", "Для паровой корзины"),
-  "boiling": Program("boiling", "0103", "Boil", "Варка", "Cook in water", "Варка в воде"),
+  "steam": Program("steam", "0103", "Steam", "На пару", "Vegetables, fish or patties in the steam basket",
+                   "Овощи, рыба или котлеты в паровой корзине"),
+  "boiling": Program("boiling", "0103", "Boil", "Варка", "Boiling in water: eggs, dumplings, potatoes",
+                     "Варка в кипящей воде: яйца, пельмени, картофель"),
   "baby_food": Program("baby_food", "0103", "Baby food", "Детское питание",
-                       "Steam for a baby's portion", "Паровая корзина, детская порция"),
-  "macaroni": Program("macaroni", "0103", "Macaroni", "Макароны", "Boil pasta in water", "Варка макарон в воде"),
-  "pasta": Program("pasta", "0103", "Pasta", "Паста", "Boil pasta in water", "Варка пасты в воде"),
-  "pizza": Program("pizza", "0100", "Pizza", "Пицца", "Bake on the cake curve", "Выпечка на кривой торта"),
+                       "Steamed vegetables or meat for baby food", "Овощи или мясо на пару — для детского пюре"),
+  "macaroni": Program("macaroni", "0103", "Macaroni", "Макароны", "Macaroni in boiling water: 12 minutes",
+                      "Макароны в кипящей воде: 12 минут"),
+  "pasta": Program("pasta", "0103", "Pasta", "Паста", "Spaghetti and other pasta: 10 minutes",
+                   "Спагетти и другая паста: 10 минут"),
+  "pizza": Program("pizza", "0100", "Pizza", "Пицца", "A pizza in the bowl: baked for 50 minutes",
+                   "Пицца в чаше: выпечка 50 минут"),
 })
 for group_name, group_profiles in PROFILES.items():
   if group_name != "MODEL_PRESSURE":
@@ -257,8 +267,8 @@ def named_profile(group: str, program: str) -> str:
 
 
 HOLD = Program("hold", "", "Sous-vide", "Су-вид",
-               "Keeps the water at a set temperature for a set time",
-               "Держит воду при заданной температуре заданное время")
+               "Food in a bag cooked in water at an exact temperature",
+               "Продукт в пакете готовится в воде при точной температуре")
 HOLD_PROGRAM = "yoghurt"
 HOLD_POWER = 16  # with the factory 3, 5 and 2 a target above 40 °C is reached only very slowly
 HOLD_TARGETS = (30, 85)  # °C for the bottom sensor
@@ -320,23 +330,23 @@ HOLD_RECIPES = {
 # The hold recipes whose temperature and time are the cook's to set.
 MANUAL_RECIPES = frozenset({"multicooker"})
 PROGRAMS.update({
-  "stewing": Program("stewing", "", "Stewing", "Тушение", "Simmer at 95 °C for two hours",
-                     "Тушение при 95 °C два часа"),
-  "slow_cook": Program("slow_cook", "", "Slow cook", "Томление", "Slow cooking at 90 °C for four hours",
-                       "Томление при 90 °C четыре часа"),
-  "aspic": Program("aspic", "", "Aspic", "Холодец", "A gentle simmer at 96 °C for six hours",
-                   "Едва кипит при 96 °C шесть часов"),
-  "fowl": Program("fowl", "", "Fowl", "Дичь", "Braise at 95 °C for three hours",
-                  "Тушение при 95 °C три часа"),
-  "sauce": Program("sauce", "", "Sauce", "Соус", "Simmer at 90 °C for 45 minutes",
-                   "Уваривание при 90 °C 45 минут"),
-  "cheesecake": Program("cheesecake", "", "Cheesecake", "Чизкейк", "A bain-marie at 90 °C for 90 minutes",
-                        "На водяной бане при 90 °C 90 минут"),
-  "dessert": Program("dessert", "", "Dessert", "Десерты", "A custard at 85 °C for an hour",
-                     "Крем при 85 °C один час"),
+  "stewing": Program("stewing", "", "Stewing", "Тушение", "Meat, poultry, vegetables and stews, stewed for a long time",
+                     "Мясо, птица, овощи и рагу: долгое тушение"),
+  "slow_cook": Program("slow_cook", "", "Slow cook", "Томление",
+                       "Like stewing, but longer and at a lower temperature",
+                       "Как тушение, но дольше и при меньшей температуре"),
+  "aspic": Program("aspic", "", "Aspic", "Холодец", "Aspic: long on a low heat, so that the broth sets",
+                   "Долго на слабом огне, чтобы бульон застыл"),
+  "fowl": Program("fowl", "", "Fowl", "Дичь", "Game and tough meat, stewed until tender",
+                  "Дичь и жёсткое мясо: тушить до мягкости"),
+  "sauce": Program("sauce", "", "Sauce", "Соус", "Sauces and gravy, reduced on a low heat",
+                   "Соус и подлива увариваются на слабом нагреве"),
+  "cheesecake": Program("cheesecake", "", "Cheesecake", "Чизкейк", "Cheesecake or casserole in a bain-marie",
+                        "Чизкейк или запеканка на водяной бане"),
+  "dessert": Program("dessert", "", "Dessert", "Десерты", "Custard, mousse and other desserts in a bain-marie",
+                     "Крем, мусс и другие десерты на водяной бане"),
   "multicooker": Program("multicooker", "", "Multicooker", "Мультиповар",
-                         "Keeps the water at a chosen temperature for a chosen time",
-                         "Держит воду при выбранной температуре выбранное время"),
+                         "Your own recipe: your temperature and time", "Свой рецепт: температура и время — ваши"),
 })
 
 
@@ -347,24 +357,10 @@ CHAIN_RECIPES = {
   "pilaf": (("hold", 96, 15), ("hold", 85, 30)),  # boils, then simmers
 }
 PROGRAMS.update({
-  "bread": Program("bread", "", "Bread", "Хлеб", "The dough rises at 38 °C for an hour, then bakes for 50 minutes",
-                   "Расстойка при 38 °C час, затем выпечка 50 минут"),
-  "pilaf": Program("pilaf", "", "Pilaf", "Плов", "Boils for 15 minutes, then simmers at 85 °C for half an hour",
-                   "Кипение 15 минут, затем томление при 85 °C полчаса"),
-})
-
-
-# Recipes in steps, each a hold at a water temperature ("hold", °C, minutes) or a built-in program
-# with its minutes. The gateway starts the next step when the cooker ends the one before it.
-CHAIN_RECIPES = {
-  "bread": (("hold", 38, 60), ("cake", None, 50)),  # the dough rises, then bakes
-  "pilaf": (("hold", 96, 15), ("hold", 85, 30)),  # boils, then simmers
-}
-PROGRAMS.update({
-  "bread": Program("bread", "", "Bread", "Хлеб", "The dough rises at 38 °C for an hour, then bakes for 50 minutes",
-                   "Расстойка при 38 °C час, затем выпечка 50 минут"),
-  "pilaf": Program("pilaf", "", "Pilaf", "Плов", "Boils for 15 minutes, then simmers at 85 °C for half an hour",
-                   "Кипение 15 минут, затем томление при 85 °C полчаса"),
+  "bread": Program("bread", "", "Bread", "Хлеб", "Dough rises an hour at 38 °C, then bakes 50 minutes",
+                   "Тесто подходит час, затем хлеб печётся 50 минут"),
+  "pilaf": Program("pilaf", "", "Pilaf", "Плов", "Boils 15 minutes, then simmers half an hour at 85 °C",
+                   "15 минут кипит, затем полчаса томится при 85 °C"),
 })
 
 

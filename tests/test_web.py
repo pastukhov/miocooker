@@ -90,21 +90,21 @@ async def test_state(panel):
   # The constant-temperature hold comes after the built-in programs, with what it takes: the water from 32
   # to 97 °C is the sensor's own range through the correction.
   assert view["programs"][len(PROGRAMS)] == {
-    "id": "hold", "name": "Су-вид", "description": "Держит воду при заданной температуре заданное время",
+    "id": "hold", "name": "Су-вид", "description": "Продукт в пакете готовится в воде при точной температуре",
     "minutes": 60, "temperature_min": 32, "temperature_max": 97, "minutes_min": 1, "minutes_max": 720,
   }
   # Then the dishes that are a hold: their water temperature and time; the multicooker's are the cook's.
   assert view["programs"][len(PROGRAMS) + 1] == {
-    "id": "stewing", "name": "Тушение", "description": "Тушение при 95 °C два часа",
+    "id": "stewing", "name": "Тушение", "description": "Мясо, птица, овощи и рагу: долгое тушение",
     "minutes": 120, "temperature_min": 95, "temperature_max": 95, "temperature": 95,
     "minutes_min": 1, "minutes_max": 720, "schedule": False, "warm_after": False,
   }
   # Then the recipes in steps: the time of all their steps together, and nothing else to set.
   assert view["programs"][-2:] == [{
-    "id": "bread", "name": "Хлеб", "description": "Расстойка при 38 °C час, затем выпечка 50 минут",
+    "id": "bread", "name": "Хлеб", "description": "Тесто подходит час, затем хлеб печётся 50 минут",
     "minutes": 110, "minutes_min": 110, "minutes_max": 110, "schedule": False, "warm_after": False,
   }, {
-    "id": "pilaf", "name": "Плов", "description": "Кипение 15 минут, затем томление при 85 °C полчаса",
+    "id": "pilaf", "name": "Плов", "description": "15 минут кипит, затем полчаса томится при 85 °C",
     "minutes": 45, "minutes_min": 45, "minutes_max": 45, "schedule": False, "warm_after": False,
   }]
   multicooker = view["programs"][-3]
@@ -113,12 +113,12 @@ async def test_state(panel):
   assert view["hold_running"] is None
   # The times come from the profile header; a fixed program offers no range.
   assert view["programs"][1] == {
-    "id": "kuaizhu", "name": "Рис (быстрый)", "description": "40 минут, быстрый рецепт",
+    "id": "kuaizhu", "name": "Рис (быстрый)", "description": "Тот же рис, но быстрее: 40 минут вместо часа",
     "minutes": 40, "minutes_min": 0, "minutes_max": 0, "duration": "40 минут", "duration_range": None,
     "schedule": True, "warm_after": True,
   }
   assert view["programs"][2] == {
-    "id": "zhuzhou", "name": "Каша", "description": "Каша на медленном огне, 40 минут – 4 часа",
+    "id": "zhuzhou", "name": "Каша", "description": "Каша из риса и других круп на слабом нагреве",
     "minutes": 90, "minutes_min": 40, "minutes_max": 240, "duration": "1 час 30 минут",
     "duration_range": "от 40 минут до 4 часов", "schedule": True, "warm_after": True,
   }
@@ -173,8 +173,8 @@ async def test_english_labels():
     assert view["programs"][len(PROGRAMS)]["name"] == "Sous-vide"
     assert view["programs"][-3]["name"] == "Multicooker"
     assert view["programs"][-1]["name"] == "Pilaf"
-    assert view["programs"][-3]["description"] == "Keeps the water at a chosen temperature for a chosen time"
-    assert view["programs"][len(PROGRAMS)]["description"] == "Keeps the water at a set temperature for a set time"
+    assert view["programs"][-3]["description"] == "Your own recipe: your temperature and time"
+    assert view["programs"][len(PROGRAMS)]["description"] == "Food in a bag cooked in water at an exact temperature"
   finally:
     await client.close()
 
