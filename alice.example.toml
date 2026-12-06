@@ -1,0 +1,49 @@
+# Alice adapter. For Compose, copy to local-alice/alice.toml and fill the public origin,
+# OAuth owner credentials (via environment) and the private skill UUID.
+# This file does not configure or start a physical cooker.
+public_url = "https://alice.example.keenetic.pro"  # Replace with your KeenDNS HTTPS origin.
+name = "Мультиварка"
+user_id = "miocooker-owner"  # Stable owner ID, not a Yandex login or OAuth token.
+device_id = "miocooker-01"  # Keep unchanged when moving/restarting this adapter.
+database = "/state/alice.sqlite3"  # Compose bind mount: local-alice/state/.
+# With the supplied systemd unit, use its writable StateDirectory instead:
+# database = "/var/lib/miocooker-alice/alice.sqlite3"
+# For a manual non-container run, use a writable local file instead:
+# database = "alice.sqlite3"
+
+# First link and inspect the device with starts disabled. Enabling this permits
+# heating after a fresh, explicit program selection while the cooker is idle.
+allow_start = false
+
+[listen]
+host = "192.168.1.10"  # Replace with THIS SERVER's LAN IP, not the router's IP.
+port = 8099
+# KeenDNS forwards HTTP to this IP:port. With a proxy on the same host, use
+# 127.0.0.1 instead. Wildcard and public listener addresses are rejected.
+
+[bridge]
+url = "http://127.0.0.1:8098"  # Existing miocooker HTTP API, never a public endpoint.
+timeout = 1.0                 # State request timeout, seconds; at most 1 second.
+state_max_age = 45.0          # Reject state older than this, seconds.
+
+[oauth]
+client_id = "miocooker-private"
+username = "owner"
+client_secret_env = "MIOCOOKER_ALICE_CLIENT_SECRET"
+password_hash_env = "MIOCOOKER_ALICE_PASSWORD_HASH"
+
+[callbacks]
+skill_id = "REPLACE_WITH_SKILL_UUID"
+token_env = "MIOCOOKER_ALICE_CALLBACK_TOKEN"
+poll_interval = 2.0  # Read the bridge cache; does not increase its physical polling rate.
+
+# Yandex program identifiers -> built-in miocooker program identifiers.
+# The adapter also checks that /api/state offers each program on this model.
+# Delete entries to reduce the set of programs available to Alice.
+[programs]
+cereals = "jingzhu"
+milk_porridge = "zhuzhou"
+baking = "cake"
+yogurt = "yoghurt"
+boiling = "cooking"
+preheat = "baowen"

@@ -175,7 +175,8 @@ class Cooker:
     return tuple(int(raw[i:i + 2], 16) for i in range(0, len(raw), 2))
 
   async def start(self, program: str, minutes: int | None = None, *, delay: int | None = None,
-                  now: datetime | None = None, auto_keep_warm: bool | None = None) -> str:
+                  now: datetime | None = None, auto_keep_warm: bool | None = None,
+                  retries: int | None = None) -> str:
     """Start a built-in program id, with another duration if given, or a raw profile.
 
     `delay` starts the program that many minutes from now instead, and
@@ -195,7 +196,8 @@ class Cooker:
     if delay is not None:
       profile = profiles.with_delay(profile, delay, now or datetime.now())
     profile = profiles.sealed(profile)
-    await self.client.send("set_start", [profile])
+    options = {} if retries is None else {"retries": retries}
+    await self.client.send("set_start", [profile], **options)
     return profile
 
   async def hold(self, target: int, minutes: int) -> str:
@@ -204,11 +206,12 @@ class Cooker:
     await self.client.send("set_start", [profile])
     return profile
 
-  async def stop(self) -> str:
+  async def stop(self, *, retries: int | None = None) -> str:
     """Stop cooking; `end02` needs firmware 22 or newer, older ones take `end`."""
     for method in STOP_METHODS:
       try:
-        await self.client.send("set_func", [method])
+        options = {} if retries is None else {"retries": retries}
+        await self.client.send("set_func", [method], **options)
         return method
       except MiioDeviceError as error:
         if error.code in RECOVERABLE_ERRORS or method == STOP_METHODS[-1]:

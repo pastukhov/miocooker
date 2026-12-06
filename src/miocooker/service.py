@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 from datetime import datetime
-from time import monotonic
+from time import monotonic, time
 
 from . import labels, profiles, settings
 from .config import Config, Topics
@@ -16,7 +16,7 @@ from .mqtt import Broker, PublishError
 from .protocol import MiioError, arp_mac, normalize_mac
 from .setup import Setup
 from .state import changed, current_temperature, state_payload
-from .web import serve
+from .web import command_guard_deadline, serve
 
 LOG = logging.getLogger(__name__)
 
@@ -24,6 +24,15 @@ FAILURES_BEFORE_OFFLINE = 3
 COMMAND_MAX_AGE = 30.0
 INFO_RETRY_INTERVAL = 600.0
 SETUP_GRACE = 4.0  # seconds the page keeps saying what was found before the gateway starts again
+IDLE_MODES = frozenset({"waiting", "finish", "finisha", "cancel"})
+
+
+class GuardRefused(ValueError):
+  """A machine-readable refusal for a guarded remote command."""
+
+  def __init__(self, code: str, message: str):
+    super().__init__(message)
+    self.code = code
 
 
 class Restart(Exception):
@@ -244,12 +253,77 @@ class Bridge:
 
   async def run_command(self, broker: Broker, payload: bytes) -> dict:
     """Run one command to its result and publish it; MQTT and the web take turns."""
+    try:
+      command = json.loads(payload)
+    except (ValueError, RecursionError):
+      command = None  # The existing command parser returns the normal error.
+    if isinstance(command, dict) and "guard" in command:
+      return await self._run_guarded(broker, command)
     async with self._turn:
       result = await self._execute(broker, payload)
     try:
       await broker.publish(self.topics.result, result)
     except PublishError as error:
       LOG.warning("%s", error)
+    return result
+
+  async def _run_guarded(self, broker: Broker, command: dict) -> dict:
+    """Check and send within a deadline, including time queued for the lock.
+
+    A missing acknowledgement is ambiguous: no retry is attempted. Once the
+    cooker acknowledges the command, a slow refresh or MQTT acknowledgement
+    must not turn it into a failed command that a caller might retry.
+    """
+    result = {
+      "request_id": command.get("request_id"), "action": command.get("action"),
+      "ok": False, "error": None, "state": None,
+    }
+    try:
+      deadline = command_guard_deadline(command)
+      if deadline is None or deadline <= time():
+        raise GuardRefused("DEVICE_UNREACHABLE", "Command expired before execution")
+      if command["action"] == "start":
+        offered = profiles.PROFILES[profiles.group_for_model(self.cooker.model)]
+        if command["profile"] not in offered:
+          raise ValueError("Program is not supported by this cooker")
+        warmth = profiles.keep_warm_choice(
+          offered[command["profile"]], command.get("auto_keep_warm"), self.auto_keep_warm,
+        )
+      async with asyncio.timeout(deadline - time()):
+        async with self._turn:
+          if deadline <= time():
+            raise GuardRefused("DEVICE_UNREACHABLE", "Command expired while queued")
+          if command["action"] == "start":
+            status = await self.cooker.status()
+            if status.mode not in IDLE_MODES:
+              code = (
+                "DEVICE_BUSY" if status.mode in labels.ACTIVE_MODES | labels.KEEP_WARM_MODES
+                else "NOT_SUPPORTED_IN_CURRENT_MODE"
+              )
+              raise GuardRefused(code, "Cooker is not idle")
+            if deadline <= time():
+              raise GuardRefused("DEVICE_UNREACHABLE", "Command expired during state check")
+            result["profile"] = await self.cooker.start(
+              command["profile"], auto_keep_warm=warmth, retries=0,
+            )
+            self._hold = None
+            result["program"] = command["profile"]
+            if warmth is not None:
+              result["auto_keep_warm"] = warmth
+          else:
+            await self.cooker.stop(retries=0)
+          result["ok"] = True  # Acknowledged, even if the remaining refresh times out.
+          result["state"] = await self._refresh(broker)
+        try:
+          await broker.publish(self.topics.result, result)
+        except PublishError as error:
+          LOG.warning("%s", error)
+    except (TimeoutError, MiioError, OSError) as error:
+      if not result["ok"]:
+        result.update(error="Cooker command could not be confirmed", error_code="DEVICE_UNREACHABLE")
+      LOG.warning("Guarded command interrupted (%s)", type(error).__name__)
+    except ValueError as error:
+      result.update(error=str(error), error_code=getattr(error, "code", "INVALID_VALUE"))
     return result
 
   async def _refresh(self, broker: Broker) -> dict | None:

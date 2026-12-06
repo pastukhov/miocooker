@@ -1,0 +1,150 @@
+# SPDX-FileCopyrightText: 2026 Artem Pastukhov
+# SPDX-License-Identifier: GPL-3.0-only
+"""Bearer HTTP requests cross the real bridge and encrypted loopback miIO.
+
+Only MQTT publication and the physical cooker are substituted. The adapter,
+bridge HTTP API, command guard, profile encoding and UDP client are production
+components. Background callbacks are disabled, so the suite stays local.
+"""
+
+from types import SimpleNamespace
+
+import pytest
+from aiohttp.test_utils import TestClient, TestServer
+
+from conftest import RUNNING, TOKEN, WAITING, make_bridge
+from miocooker import web as bridge_web
+from miocooker.alice.auth import REDIRECT_URI
+from miocooker.alice.config import AliceConfig
+from miocooker.alice.server import AUTH, create_app
+from miocooker.cooker import Cooker, CookerStatus
+from test_web import free_port
+
+ON = "devices.capabilities.on_off"
+MODE = "devices.capabilities.mode"
+DEVICE_ID = "miocooker-01"
+
+
+def start_body():
+  # The program arrives after on, as a platform may order a combined action.
+  return {"payload": {"devices": [{"id": DEVICE_ID, "capabilities": [
+    {"type": ON, "state": {"instance": "on", "value": True}},
+    {"type": MODE, "state": {"instance": "program", "value": "cereals"}},
+  ]}]}}
+
+
+async def act(client, request_id, body):
+  response = await client.post("/v1.0/user/devices/action", json=body,
+                               headers={"X-Request-Id": request_id})
+  assert response.status == 200
+  value = await response.json()
+  assert value["request_id"] == request_id
+  return value
+
+
+def outcomes(value):
+  return [cap["state"]["action_result"] for cap in value["payload"]["devices"][0]["capabilities"]]
+
+
+@pytest.fixture
+async def stack(tmp_path, fake_cooker):
+  fake_cooker.outcomes["get_prop"] = [WAITING]
+  cooker = Cooker("127.0.0.1", TOKEN, model="chunmi.cooker.normal2",
+                  port=fake_cooker.port, timeout=.03, retries=2)
+  bridge, _, broker = make_bridge(web_port=free_port())
+  bridge.cooker = cooker
+  bridge._reachable = True
+  # Seed the same cache as the poll loop, without starting MQTT or the poller.
+  await bridge._publish_state(broker, CookerStatus.from_values(WAITING))
+  try:
+    async with TestServer(bridge_web.create_app(bridge, broker, bridge.config),
+                          port=bridge.config.web_port) as local:
+      config = AliceConfig(
+        public_url="https://cooker.example.com", client_id="private-cooker",
+        client_secret="test-client-secret-which-is-never-real", username="owner",
+        password_hash="unused-for-trusted-test-login",
+        skill_id="11111111-2222-3333-4444-555555555555", callback_token="unused",
+        database=tmp_path / "alice.sqlite3", bridge_url=str(local.make_url("")).rstrip("/"),
+        allow_start=True,
+      )
+      async with TestClient(TestServer(create_app(config, background=False))) as client:
+        code = client.app[AUTH].issue_code({
+          "client_id": config.client_id, "redirect_uri": REDIRECT_URI, "challenge": None,
+        })
+        response = await client.post("/oauth/token", data={
+          "grant_type": "authorization_code", "code": code, "client_id": config.client_id,
+          "client_secret": config.client_secret, "redirect_uri": REDIRECT_URI,
+        })
+        assert response.status == 200
+        token = await response.json()
+        client.session.headers.update({
+          "Authorization": "Bearer " + token["access_token"], "X-Request-Id": "e2e-read",
+        })
+        yield SimpleNamespace(client=client, fake=fake_cooker, bridge=bridge, broker=broker)
+  finally:
+    cooker.close()
+
+
+async def test_oauth_discovery_start_deduplicate_query_and_stop_reach_real_miio(stack):
+  response = await stack.client.get("/v1.0/user/devices")
+  assert response.status == 200
+  description = (await response.json())["payload"]["devices"][0]
+  assert description["id"] == DEVICE_ID
+  assert description["type"] == "devices.types.cooking.multicooker"
+  modes = next(cap for cap in description["capabilities"] if cap["type"] == MODE)
+  assert {"value": "cereals"} in modes["parameters"]["modes"]
+  # Discovery is a cached HTTP read, not a physical command.
+  assert stack.fake.requests == []
+
+  # Fresh guard check returns idle; after set_start the device reports running.
+  stack.fake.outcomes["get_prop"] = [WAITING, RUNNING]
+  result = await act(stack.client, "e2e-start", start_body())
+  assert outcomes(result) == [{"status": "DONE"}, {"status": "DONE"}]
+  starts = [request for request in stack.fake.requests if request["method"] == "set_start"]
+  assert len(starts) == 1
+  profile = bytes.fromhex(starts[0]["params"][0])
+  assert profile[:2] == b"\x00\x01"  # jingzhu: regular rice
+  assert profile[3:5] == b"\x01\x00"  # the factory duration, one hour
+  assert profile[10] & 0x80 == 0  # keep-warm disabled, despite the bridge's saved True
+  assert stack.bridge.auto_keep_warm is True  # this is a per-start override
+
+  assert await act(stack.client, "e2e-start", start_body()) == result
+  assert len([r for r in stack.fake.requests if r["method"] == "set_start"]) == 1
+
+  response = await stack.client.post("/v1.0/user/devices/query", json={"devices": [{"id": DEVICE_ID}]})
+  state = (await response.json())["payload"]["devices"][0]
+  assert {"type": ON, "state": {"instance": "on", "value": True}} in state["capabilities"]
+  assert {"type": MODE, "state": {"instance": "program", "value": "cereals"}} in state["capabilities"]
+
+  stack.fake.outcomes["get_prop"] = [WAITING]
+  stopped = await act(stack.client, "e2e-stop", {"payload": {"devices": [{
+    "id": DEVICE_ID, "capabilities": [{"type": ON, "state": {"instance": "on", "value": False}}],
+  }]}})
+  assert outcomes(stopped) == [{"status": "DONE"}]
+  stops = [request for request in stack.fake.requests if request["method"] == "set_func"]
+  assert [request["params"] for request in stops] == [["end02"]]
+  response = await stack.client.post("/v1.0/user/devices/query", json={"devices": [{"id": DEVICE_ID}]})
+  assert (await response.json())["payload"]["devices"][0]["capabilities"] == [
+    {"type": ON, "state": {"instance": "on", "value": False}},
+  ]
+
+
+async def test_live_cooker_busy_overrides_idle_http_cache_without_restarting(stack):
+  assert stack.bridge.state["mode"] == "waiting"
+  stack.fake.outcomes["get_prop"] = [RUNNING]
+  result = await act(stack.client, "e2e-raced-start", start_body())
+  assert [item["error_code"] for item in outcomes(result)] == ["DEVICE_BUSY", "DEVICE_BUSY"]
+  assert [request["method"] for request in stack.fake.requests] == ["get_prop"]
+  assert not [r for r in stack.fake.requests if r["method"] in ("set_start", "set_func")]
+
+
+async def test_unresponsive_udp_cooker_is_protocol_error_even_when_http_bridge_is_up(stack):
+  # Hellos still work, but the cooker does not acknowledge get_prop. Cached
+  # HTTP state is deliberately still fresh/idle, forcing the live guard check.
+  stack.fake.silent = 100
+  result = await act(stack.client, "e2e-unreachable", start_body())
+  assert [item["error_code"] for item in outcomes(result)] == ["DEVICE_UNREACHABLE", "DEVICE_UNREACHABLE"]
+  assert stack.fake.requests and all(r["method"] == "get_prop" for r in stack.fake.requests)
+  before = len(stack.fake.requests)
+  assert await act(stack.client, "e2e-unreachable", start_body()) == result
+  assert len(stack.fake.requests) == before

@@ -1,0 +1,29 @@
+[Unit]
+Description=Private Yandex Smart Home adapter for miocooker
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=miocooker
+Group=miocooker
+WorkingDirectory=/var/lib/miocooker-alice
+StateDirectory=miocooker-alice
+StateDirectoryMode=0700
+UMask=0077
+EnvironmentFile=/etc/miocooker/alice.env
+ExecStartPre=/opt/miocooker/.venv/bin/miocooker-alice -c /etc/miocooker/alice.toml check-config
+ExecStart=/opt/miocooker/.venv/bin/miocooker-alice -c /etc/miocooker/alice.toml serve
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

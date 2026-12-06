@@ -10,7 +10,9 @@ import asyncio
 import ipaddress
 import json
 import logging
+import math
 from importlib.resources import files
+from time import time
 from urllib.parse import urlsplit
 
 from aiohttp import web
@@ -22,6 +24,7 @@ LOG = logging.getLogger(__name__)
 COMMAND_WAIT = 60.0
 MAX_COMMAND_BYTES = 2048
 ACTIONS = ("start", "stop", "hold", "settings")
+GUARD_MAX_SECONDS = 3.0
 RUNNING = web.AppKey("running", set)
 HEADERS = {
   "Cache-Control": "no-store",
@@ -38,6 +41,41 @@ def compact(value, **options) -> str:
   return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
+def command_guard_deadline(command: dict) -> float | None:
+  """Validate the optional short-lived guard, shared by HTTP and the bridge.
+
+  It is deliberately narrower than normal local commands: only a factory
+  program with its default duration, or a stop. The bridge checks live state
+  under its command lock before sending a guarded start.
+  """
+  if "guard" not in command:
+    return None
+  guard = command["guard"]
+  if not isinstance(guard, dict) or set(guard) != {"expires_at"}:
+    raise ValueError("guard must contain only expires_at")
+  expires = guard["expires_at"]
+  try:
+    valid_time = type(expires) in (int, float) and math.isfinite(expires)
+  except OverflowError:
+    valid_time = False
+  if not valid_time or expires > time() + GUARD_MAX_SECONDS:
+    raise ValueError("guard expires_at must be a finite timestamp within three seconds")
+  action = command.get("action")
+  allowed = {"action", "guard", "request_id"}
+  if action == "start":
+    allowed |= {"profile", "auto_keep_warm"}
+    profile = command.get("profile")
+    if not isinstance(profile, str) or profile not in profiles.PROGRAMS:
+      raise ValueError("guarded start requires a factory program id")
+    if "auto_keep_warm" in command and type(command["auto_keep_warm"]) is not bool:
+      raise ValueError("auto_keep_warm must be boolean")
+  elif action != "stop":
+    raise ValueError("guard is only supported for start and stop")
+  if set(command) - allowed:
+    raise ValueError("unsupported guarded command fields")
+  return float(expires)
+
+
 def view(bridge, config) -> dict:
   """Everything the page needs: identity, reachability, state and the programs.
 
@@ -49,7 +87,7 @@ def view(bridge, config) -> dict:
     return {
       "name": config.name, "language": config.language, "model": None,
       "reachable": None, "state": None, "programs": [], "hold_running": None,
-      "setup": bridge.setup.view(),
+      "setup": bridge.setup.view(), "guarded_commands": 1,
     }
   language = "ru" if config.language == "ru" else "en"
   russian = language == "ru"
@@ -90,6 +128,7 @@ def view(bridge, config) -> dict:
     "programs": choices,
     "hold_running": bridge.hold,
     "auto_keep_warm": bridge.auto_keep_warm,  # the saved setting the page switches
+    "guarded_commands": 1,
   }
 
 
@@ -166,10 +205,13 @@ def create_app(bridge, broker, config) -> web.Application:
       if not isinstance(values, dict) or values.get("action") not in ACTIONS:
         raise ValueError
       action = values["action"]
+      deadline = command_guard_deadline(values)
+      guarded_fields = {"guard", "request_id"} if deadline is not None else set()
       if action == "start":
         # Only built-in programs start from the page; raw profiles stay with MQTT and the CLI.
         known = profiles.PROFILES[profiles.group_for_model(bridge.cooker.model)]
-        if set(values) - {"action", "profile", "minutes", "delay", "auto_keep_warm"} or values.get("profile") not in known:
+        if (set(values) - {"action", "profile", "minutes", "delay", "auto_keep_warm"} - guarded_fields
+            or values.get("profile") not in known):
           raise ValueError
         if "minutes" in values:
           # Another duration only within what the program allows; the bridge checks again.
@@ -200,7 +242,7 @@ def create_app(bridge, broker, config) -> web.Application:
         # The saved setting of the gateway; it needs no cooker, so it is answered while the cooker is away too.
         if set(values) != {"action", "auto_keep_warm"} or type(values["auto_keep_warm"]) is not bool:
           raise ValueError
-      elif set(values) != {"action"}:
+      elif set(values) - guarded_fields != {"action"}:
         raise ValueError
     except (ValueError, RecursionError):
       return web.json_response({"status": "invalid_command"}, status=400)
@@ -221,7 +263,8 @@ def create_app(bridge, broker, config) -> web.Application:
       return web.Response(
         text=compact({"status": "ok", "state": result["state"], **extra}), content_type="application/json",
       )
-    return web.json_response({"status": "failed", "error": result["error"]}, status=502)
+    extra = {"error_code": result["error_code"]} if "error_code" in result else {}
+    return web.json_response({"status": "failed", "error": result["error"], **extra}, status=502)
 
   async def setup_code(request):
     """The QR code on offer; it changes whenever the account service issues a new one."""

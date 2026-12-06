@@ -8,7 +8,26 @@ A gateway for Xiaomi `chunmi.cooker.normal1–5` and `press1/press2` rice cooker
 
 Verified on `chunmi.cooker.normal2` with Wi-Fi firmware 2.1.3. The `eh1`, `pre_cooker.eh1` and `k1pro1` models speak a different protocol and are not supported.
 
+**Yandex Smart Home.** The separate `miocooker-alice` adapter exposes the cooker
+as `devices.types.cooking.multicooker` through a private Yandex integration,
+using the gateway's local HTTP API. It provides OAuth, an explicit program
+allowlist, separate selection/start/stop operations, availability handling and
+state callbacks. Home Assistant and ESPHome are not required; the existing
+gateway still needs its MQTT broker. Remote starts are disabled by default.
+See the [setup guide, limitations and simulated-device tests](docs/alice.md)
+(Russian) and [example configuration](alice.example.toml).
+Run the gateway and adapter in the same Compose project with
+`docker compose up -d --build`, after preparing `local-alice/` and credentials
+as described in the [Compose setup](docs/alice.md#4-docker-compose) (Russian).
+Keenetic/KeenDNS terminates HTTPS; the adapter binds the server LAN IP while
+the gateway API stays on loopback.
+
 ## First start
+
+The Compose project starts both the gateway and the Alice adapter. Prepare
+`local-alice/alice.toml`, `alice.env` and `state/` using the
+[Compose instructions](docs/alice.md#4-docker-compose) before starting it.
+When migrating an existing adapter, move its state only while it is stopped.
 
 You need Linux with Docker, an MQTT broker and a phone with Mi Home signed into the account the cooker belongs to.
 
@@ -44,7 +63,7 @@ You need Linux with Docker, an MQTT broker and a phone with Mi Home signed into 
 
 Stop with `docker compose down`. Other commands run through the same one-off service: `docker compose run --rm tools status`.
 
-**On a server with Docker.** Copy the project together with `local/` to the server and run `sudo sh deploy/install.sh` there: the script moves the sources to `/opt/miocooker`, builds the image, installs the `miocooker.service` unit (Docker Compose under systemd) and starts it. To update, run the script again.
+**On a server with Docker.** Copy the project together with the `local/` and `local-alice/` configuration to the server and run `sudo sh deploy/install.sh` there: the script moves the sources to `/opt/miocooker`, builds the image, installs the `miocooker.service` unit (Docker Compose under systemd) and starts both services. Existing configuration and adapter state are preserved. When migrating, move a working state directory separately while the adapter is stopped. To update, run the script again.
 
 Without Docker the package installs with `pip install .`; [deploy/miocooker.service](deploy/miocooker.service) is a systemd example. The sign-in from the page works here too: the unit lets the gateway write to `/etc/miocooker`, where `login.json`, `devices.json` and `settings.json` (the auto keep warm setting, written by the page) appear, so the directory has to belong to the user `miocooker`. When the sign-in is done another way, run `miocooker login` as a regular user in a separate directory, then install `config.toml` and `devices.json` into `/etc/miocooker/` owned by `root:miocooker` with mode `0640`. The gateway needs `devices.json` only; `login.json` with the account token does not have to be copied to the server.
 

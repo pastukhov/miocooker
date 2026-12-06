@@ -211,11 +211,18 @@ class MiioClient:
     self._device_id, self._device_ts, self._discovered = device_id, ts, True
     return device_id, ts
 
-  async def send(self, method: str, params: list | None = None) -> Any:
-    """Send one command and return its result, retrying recoverable failures."""
+  async def send(self, method: str, params: list | None = None, *, retries: int | None = None) -> Any:
+    """Send a command; callers can disable retries for physical side effects.
+
+    The override is local to this call so concurrent status polls retain their
+    normal retry policy.
+    """
+    attempts = self.retries if retries is None else retries
+    if type(attempts) is not int or attempts < 0:
+      raise ValueError("retries must be a non-negative integer")
     async with self._lock:
-      for attempt in range(self.retries + 1):
-        last = attempt == self.retries
+      for attempt in range(attempts + 1):
+        last = attempt == attempts
         try:
           if not self._discovered:
             await self.handshake()

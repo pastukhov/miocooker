@@ -1,0 +1,157 @@
+# SPDX-FileCopyrightText: 2026 Artem Pastukhov
+# SPDX-License-Identifier: GPL-3.0-only
+"""Configuration of the separately exposed, single-owner Alice adapter."""
+
+import ipaddress
+import math
+import os
+import re
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import urlsplit
+from uuid import UUID
+
+from ..profiles import PROGRAMS
+
+DEFAULT_PROGRAMS = {
+  "cereals": "jingzhu", "milk_porridge": "zhuzhou", "baking": "cake",
+  "yogurt": "yoghurt", "boiling": "cooking", "preheat": "baowen",
+}
+YANDEX_PROGRAMS = frozenset({
+  "vacuum", "boiling", "baking", "dessert", "baby_food", "fowl", "frying", "yogurt",
+  "cereals", "macaroni", "milk_porridge", "multicooker", "steam", "pasta", "pizza",
+  "pilaf", "sauce", "soup", "stewing", "slow_cook", "deep_fryer", "bread", "aspic",
+  "cheesecake", "preheat", "auto", "express", "one", "two", "three", "four", "five",
+  "six", "seven", "eight", "nine", "ten",
+})
+IDENTIFIER = re.compile(r"[A-Za-z0-9_.-]{1,128}\Z")
+# A router may terminate public HTTPS and proxy HTTP to one LAN interface.
+# Use explicit RFC1918/ULA ranges: is_private also includes non-LAN addresses.
+LAN_NETWORKS = tuple(ipaddress.ip_network(value) for value in (
+  "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7",
+))
+
+
+@dataclass(frozen=True)
+class AliceConfig:
+  public_url: str
+  client_id: str
+  client_secret: str = field(repr=False)
+  username: str
+  password_hash: str = field(repr=False)
+  skill_id: str
+  callback_token: str = field(repr=False)
+  database: Path
+  user_id: str = "miocooker-owner"
+  device_id: str = "miocooker-01"
+  name: str = "Мультиварка"
+  host: str = "127.0.0.1"
+  port: int = 8099
+  bridge_url: str = "http://127.0.0.1:8098"
+  bridge_timeout: float = 1.0
+  action_timeout: float = 2.0
+  state_max_age: float = 45.0
+  poll_interval: float = 2.0
+  selection_ttl: float = 300.0
+  allow_start: bool = False
+  programs: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_PROGRAMS))
+
+
+def _origin(value, scheme: str) -> str:
+  if not isinstance(value, str):
+    raise ValueError("An endpoint must be an origin URL")
+  parts = urlsplit(value)
+  try:
+    port = parts.port
+  except ValueError:
+    raise ValueError("Invalid endpoint port") from None
+  if (parts.scheme != scheme or not parts.hostname or parts.username is not None
+      or parts.password is not None or parts.path not in ("", "/") or parts.query or parts.fragment
+      or any(ord(char) < 33 for char in value) or (port is not None and not 1 <= port <= 65535)):
+    raise ValueError(f"Endpoint must be a {scheme} origin without credentials, path or query")
+  return value.rstrip("/")
+
+
+def _number(value, low, high, name):
+  if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high:
+    raise ValueError(f"{name} must be between {low} and {high}")
+  return float(value)
+
+
+def load_config(path: Path, *, environ=None) -> AliceConfig:
+  env = os.environ if environ is None else environ
+  with Path(path).open("rb") as stream:
+    data = tomllib.load(stream)
+  oauth, callbacks = data.get("oauth", {}), data.get("callbacks", {})
+  bridge, listen = data.get("bridge", {}), data.get("listen", {})
+  for section in (oauth, callbacks, bridge, listen):
+    if not isinstance(section, dict):
+      raise ValueError("Configuration sections must be tables")
+
+  def secret(section, key, default):
+    name = section.get(key, default)
+    value = env.get(name) if isinstance(name, str) else None
+    if not isinstance(value, str) or not value.strip() or any(ord(c) < 32 for c in value):
+      raise ValueError(f"Set the secret environment variable for {key}")
+    return value
+
+  public_url = _origin(data.get("public_url"), "https")
+  bridge_url = _origin(bridge.get("url", "http://127.0.0.1:8098"), "http")
+  try:
+    address = ipaddress.ip_address(urlsplit(bridge_url).hostname)
+    host = listen.get("host", "127.0.0.1")
+    if not isinstance(host, str) or "%" in host:
+      raise ValueError("Expected an unscoped literal listener IP")
+    bind_address = ipaddress.ip_address(host)
+  except ValueError:
+    raise ValueError("Use literal IP addresses for the local bridge and listener") from None
+  if not (address.is_loopback or address.is_private) or address.is_unspecified or address.is_multicast:
+    raise ValueError("The unauthenticated bridge must be on loopback or a private network")
+  if not (bind_address.is_loopback or any(bind_address in network for network in LAN_NETWORKS)):
+    raise ValueError("Listen on loopback or an explicit private LAN IP behind an HTTPS reverse proxy")
+  port = listen.get("port", 8099)
+  if type(port) is not int or not 1 <= port <= 65535:
+    raise ValueError("listen.port must be a valid TCP port")
+  programs = data.get("programs", DEFAULT_PROGRAMS)
+  if (not isinstance(programs, dict) or not programs
+      or any(k not in YANDEX_PROGRAMS or not isinstance(v, str) or v not in PROGRAMS for k, v in programs.items())
+      or len(set(programs.values())) != len(programs)):
+    raise ValueError("programs must map distinct Yandex modes to distinct built-in cooker programs")
+  allow_start = data.get("allow_start", False)
+  if type(allow_start) is not bool:
+    raise ValueError("allow_start must be a boolean")
+  client_id, username = oauth.get("client_id"), oauth.get("username")
+  user_id, device_id = data.get("user_id", "miocooker-owner"), data.get("device_id", "miocooker-01")
+  for name, value in (("client_id", client_id), ("username", username), ("user_id", user_id), ("device_id", device_id)):
+    if not isinstance(value, str) or not IDENTIFIER.fullmatch(value):
+      raise ValueError(f"Invalid {name}")
+  skill_id = callbacks.get("skill_id")
+  if not isinstance(skill_id, str) or not re.fullmatch(r"[a-fA-F0-9-]{36}", skill_id):
+    raise ValueError("callbacks.skill_id must be the UUID from the Dialogs console")
+  try:
+    skill_id = str(UUID(skill_id))
+  except ValueError:
+    raise ValueError("callbacks.skill_id must be the UUID from the Dialogs console") from None
+  name = data.get("name", "Мультиварка")
+  if not isinstance(name, str) or not 1 <= len(name) <= 64 or any(ord(c) < 32 for c in name):
+    raise ValueError("Invalid device name")
+  client_secret = secret(oauth, "client_secret_env", "MIOCOOKER_ALICE_CLIENT_SECRET")
+  if len(client_secret) < 32:
+    raise ValueError("OAuth client secret must contain at least 32 characters")
+  password_hash = secret(oauth, "password_hash_env", "MIOCOOKER_ALICE_PASSWORD_HASH")
+  if not re.fullmatch(r"pbkdf2_sha256\$600000\$[A-Za-z0-9_-]{22}\$[A-Za-z0-9_-]{43}", password_hash):
+    raise ValueError("Generate the owner password hash with miocooker-alice hash-password")
+  database = Path(data.get("database", "alice.sqlite3"))
+  if not database.is_absolute():
+    database = Path(path).resolve().parent / database
+  return AliceConfig(
+    public_url=public_url, client_id=client_id, client_secret=client_secret, username=username,
+    password_hash=password_hash, skill_id=skill_id,
+    callback_token=secret(callbacks, "token_env", "MIOCOOKER_ALICE_CALLBACK_TOKEN"), database=database,
+    user_id=user_id, device_id=device_id, name=name, host=host, port=port,
+    bridge_url=bridge_url, programs=dict(sorted(programs.items())), allow_start=allow_start,
+    bridge_timeout=_number(bridge.get("timeout", 1.0), 0.1, 1.0, "bridge.timeout"),
+    state_max_age=_number(bridge.get("state_max_age", 45.0), 2, 120, "bridge.state_max_age"),
+    poll_interval=_number(callbacks.get("poll_interval", 2.0), 0.5, 5, "callbacks.poll_interval"),
+  )

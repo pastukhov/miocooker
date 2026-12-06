@@ -1,5 +1,5 @@
 [Unit]
-Description=miocooker: Xiaomi rice cooker to MQTT and Home Assistant (Docker Compose)
+Description=miocooker: Xiaomi rice cooker gateway and private Alice integration (Docker Compose)
 Requires=docker.service
 After=docker.service
 

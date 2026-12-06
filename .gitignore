@@ -6,5 +6,6 @@ dist/
 .pytest_cache/
 .env*
 local/
+local-alice/
 *.log
 .ruff_cache/

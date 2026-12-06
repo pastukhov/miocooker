@@ -6,6 +6,8 @@
 !src/
 !src/miocooker/
 !src/miocooker/*.py
+!src/miocooker/alice/
+!src/miocooker/alice/*.py
 !src/miocooker/xiaomi/
 !src/miocooker/xiaomi/*.py
 !src/miocooker/static/

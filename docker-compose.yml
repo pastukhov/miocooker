@@ -17,7 +17,68 @@ services:
       # configured, and saves login.json and devices.json next to the config;
       # its choice of keeping the dish warm after a program is saved there too.
       - ./local:/config
-    user: "${UID:-1000}:${GID:-1000}"
+    user: "${MIOCOOKER_UID:-${UID:-1000}}:${MIOCOOKER_GID:-${GID:-1000}}"
+
+  # `docker compose up -d --build` starts the gateway and Alice together.
+  # Both services use the same local image: guarded commands need the updated
+  # gateway too. Keenetic/KeenDNS terminates HTTPS and forwards HTTP to Alice.
+  alice:
+    build: .
+    image: miocooker
+    restart: unless-stopped
+    # Share the host's loopback, not the gateway container's lifecycle.
+    # Alice binds the configured server LAN IP for Keenetic. The gateway API
+    # stays on 127.0.0.1:8098 and is not published through KeenDNS.
+    network_mode: host
+    depends_on:
+      miocooker:
+        condition: service_started
+    # Single-quote the password hash in this file to preserve its $ signs.
+    env_file: local-alice/alice.env
+    environment:
+      TZ: ${TZ:-Europe/Moscow}
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - type: bind
+        source: ./local-alice/alice.toml
+        target: /config/alice.toml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./local-alice/state
+        target: /state
+        bind:
+          create_host_path: false
+    user: "${MIOCOOKER_UID:-${UID:-1000}}:${MIOCOOKER_GID:-${GID:-1000}}"
+    entrypoint: ["miocooker-alice", "-c", "/config/alice.toml"]
+    command: ["serve"]
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m,mode=1777
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      # Tests the adapter, even when the cooker/gateway is unavailable.
+      # No discovery, state reads or commands are sent to the cooker.
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          from http.client import HTTPConnection;
+          from pathlib import Path;
+          import sys;
+          from miocooker.alice.config import load_config;
+          c = load_config(Path('/config/alice.toml'));
+          h = HTTPConnection(c.host, c.port, timeout=2);
+          h.request('HEAD', '/v1.0');
+          sys.exit(0 if h.getresponse().status == 200 else 1)
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
 
   # One-off commands, above all the Xiaomi sign-in for those who prefer the
   # command line to the page:
@@ -32,6 +93,6 @@ services:
       TZ: ${TZ:-Europe/Moscow}
     volumes:
       - ./local:/config
-    user: "${UID:-1000}:${GID:-1000}"
+    user: "${MIOCOOKER_UID:-${UID:-1000}}:${MIOCOOKER_GID:-${GID:-1000}}"
     entrypoint: ["miocooker", "-c", "/config/config.toml"]
     command: ["login"]
