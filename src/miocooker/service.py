@@ -289,11 +289,19 @@ class Bridge:
         warmth = profiles.keep_warm_choice(
           offered[command["profile"]], command.get("auto_keep_warm"), self.auto_keep_warm,
         )
+      elif command["action"] == "hold":
+        temperature, minutes = command["temperature"], command["minutes"]
+        low, high = self.config.water_targets
+        if not profiles.holds(profiles.group_for_model(self.cooker.model)):
+          raise GuardRefused("NOT_SUPPORTED_IN_CURRENT_MODE", "Model does not support sous-vide")
+        if not low <= temperature <= high or not profiles.HOLD_MINUTES[0] <= minutes <= profiles.HOLD_MINUTES[1]:
+          raise ValueError("Sous-vide settings outside supported range")
+        sensor = self.config.hold_band(temperature)
       async with asyncio.timeout(deadline - time()):
         async with self._turn:
           if deadline <= time():
             raise GuardRefused("DEVICE_UNREACHABLE", "Command expired while queued")
-          if command["action"] == "start":
+          if command["action"] in ("start", "hold"):
             status = await self.cooker.status()
             if status.mode not in IDLE_MODES:
               code = (
@@ -303,13 +311,18 @@ class Bridge:
               raise GuardRefused(code, "Cooker is not idle")
             if deadline <= time():
               raise GuardRefused("DEVICE_UNREACHABLE", "Command expired during state check")
-            result["profile"] = await self.cooker.start(
-              command["profile"], auto_keep_warm=warmth, retries=0,
-            )
-            self._hold = None
-            result["program"] = command["profile"]
-            if warmth is not None:
-              result["auto_keep_warm"] = warmth
+            if command["action"] == "hold":
+              result["profile"] = await self.cooker.hold(sensor, minutes, retries=0)
+              self._hold = {"temperature": temperature, "minutes": minutes}
+              result.update(self._hold)
+            else:
+              result["profile"] = await self.cooker.start(
+                command["profile"], auto_keep_warm=warmth, retries=0,
+              )
+              self._hold = None
+              result["program"] = command["profile"]
+              if warmth is not None:
+                result["auto_keep_warm"] = warmth
           else:
             await self.cooker.stop(retries=0)
           result["ok"] = True  # Acknowledged, even if the remaining refresh times out.

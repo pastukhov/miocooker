@@ -148,3 +148,32 @@ async def test_unresponsive_udp_cooker_is_protocol_error_even_when_http_bridge_i
   before = len(stack.fake.requests)
   assert await act(stack.client, "e2e-unreachable", start_body()) == result
   assert len(stack.fake.requests) == before
+
+
+async def test_ten_programs_and_guarded_sous_vide(stack):
+  from miocooker import profiles
+
+  data = await (await stack.client.get("/v1.0/user/devices")).json()
+  cooker, duration = data["payload"]["devices"]
+  programs = next(c["parameters"]["modes"] for c in cooker["capabilities"] if c["type"] == MODE)
+  assert len(programs) == 10 and {"value": "vacuum"} in programs
+
+  def action(device, kind, instance, value):
+    return {"payload": {"devices": [{"id": device, "capabilities": [
+      {"type": kind, "state": {"instance": instance, "value": value}}]}]}}
+
+  select = action(DEVICE_ID, MODE, "program", "vacuum")
+  temperature = action(DEVICE_ID, "devices.capabilities.range", "temperature", 60)
+  duration_choice = action(duration["id"], MODE, "program", "four")
+  start = action(DEVICE_ID, ON, "on", True)
+  assert outcomes(await act(stack.client, "choose", select)) == [{"status": "DONE"}]
+  assert outcomes(await act(stack.client, "temp", temperature)) == [{"status": "DONE"}]
+  assert outcomes(await act(stack.client, "incomplete", start))[0]["error_code"] == "HUMAN_INVOLVEMENT_NEEDED"
+  assert outcomes(await act(stack.client, "time", duration_choice)) == [{"status": "DONE"}]
+  assert stack.fake.requests == []
+  stack.fake.outcomes["get_prop"] = [WAITING, RUNNING]
+  assert outcomes(await act(stack.client, "cook", start)) == [{"status": "DONE"}]
+  assert outcomes(await act(stack.client, "cook", start)) == [{"status": "DONE"}]
+  starts = [r for r in stack.fake.requests if r["method"] == "set_start"]
+  assert [r["params"] for r in starts] == [[profiles.hold_profile(
+    stack.bridge.cooker.group, stack.bridge.config.hold_band(60), 90)]]

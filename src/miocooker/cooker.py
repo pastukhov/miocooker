@@ -200,10 +200,11 @@ class Cooker:
     await self.client.send("set_start", [profile], **options)
     return profile
 
-  async def hold(self, target: int, minutes: int) -> str:
+  async def hold(self, target: int, minutes: int, *, retries: int | None = None) -> str:
     """Keep the bottom sensor near `target` °C for `minutes`; the cooker ends by itself."""
     profile = profiles.hold_profile(self.group, target, minutes)
-    await self.client.send("set_start", [profile])
+    options = {} if retries is None else {"retries": retries}
+    await self.client.send("set_start", [profile], **options)
     return profile
 
   async def stop(self, *, retries: int | None = None) -> str:

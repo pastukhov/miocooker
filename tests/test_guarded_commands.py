@@ -113,7 +113,7 @@ async def test_guarded_stop_does_not_need_idle_and_is_not_retried():
   {"guard": {"expires_at": 10**400}},
   {"guard": {"expires_at": 99999999999}},
   {"guard": {"expires_at": 0, "idle": True}},
-  {"action": "hold", "temperature": 60, "minutes": 90},
+  {"action": "hold", "temperature": 60, "minutes": 0},
   {"action": "raw", "method": "set_start"},
   {"delay": 60}, {"minutes": 120},
   {"profile": profiles.profile_hex(profiles.DEFAULT_GROUP, "jingzhu")},

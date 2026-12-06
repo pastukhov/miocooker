@@ -16,6 +16,7 @@ from ..profiles import PROGRAMS
 
 DEFAULT_PROGRAMS = {
   "cereals": "jingzhu", "milk_porridge": "zhuzhou", "baking": "cake",
+  "express": "kuaizhu", "one": "refan", "two": "sweet_rice", "vacuum": "hold",
   "yogurt": "yoghurt", "soup": "cooking", "preheat": "baowen",
 }
 YANDEX_PROGRAMS = frozenset({
@@ -115,7 +116,8 @@ def load_config(path: Path, *, environ=None) -> AliceConfig:
     raise ValueError("listen.port must be a valid TCP port")
   programs = data.get("programs", DEFAULT_PROGRAMS)
   if (not isinstance(programs, dict) or not programs
-      or any(k not in YANDEX_PROGRAMS or not isinstance(v, str) or v not in PROGRAMS for k, v in programs.items())
+      or any(k not in YANDEX_PROGRAMS or not isinstance(v, str) or (v not in PROGRAMS and v != "hold")
+             or (v == "hold") != (k == "vacuum") for k, v in programs.items())
       or len(set(programs.values())) != len(programs)):
     raise ValueError("programs must map distinct Yandex modes to distinct built-in cooker programs")
   allow_start = data.get("allow_start", False)

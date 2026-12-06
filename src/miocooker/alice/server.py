@@ -184,8 +184,14 @@ def create_app(config, *, background=True):
 
   async def discovery(request):
     device, _ = await request.app[ADAPTER].snapshot()
+    modes = next((c["parameters"]["modes"] for c in device["capabilities"]
+                  if c.get("parameters", {}).get("instance") == "program"), [])
+    LOG.info("Discovery response programs=%s", ",".join(mode["value"] for mode in modes))
     readiness.discovered()
-    return envelope(request, user_id=config.user_id, devices=[device])
+    devices = [device]
+    if any(mode["value"] == "vacuum" for mode in modes):
+      devices.append(request.app[ADAPTER].duration_description())
+    return envelope(request, user_id=config.user_id, devices=devices)
 
   async def query(request):
     devices = _devices(await _json(request))

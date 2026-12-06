@@ -69,8 +69,12 @@ def command_guard_deadline(command: dict) -> float | None:
       raise ValueError("guarded start requires a factory program id")
     if "auto_keep_warm" in command and type(command["auto_keep_warm"]) is not bool:
       raise ValueError("auto_keep_warm must be boolean")
+  elif action == "hold":
+    allowed |= {"temperature", "minutes"}
+    if set(command) - allowed or any(type(command.get(key)) is not int for key in ("temperature", "minutes")):
+      raise ValueError("guarded hold requires integer temperature and minutes")
   elif action != "stop":
-    raise ValueError("guard is only supported for start and stop")
+    raise ValueError("guard is only supported for start, hold and stop")
   if set(command) - allowed:
     raise ValueError("unsupported guarded command fields")
   return float(expires)
@@ -128,7 +132,7 @@ def view(bridge, config) -> dict:
     "programs": choices,
     "hold_running": bridge.hold,
     "auto_keep_warm": bridge.auto_keep_warm,  # the saved setting the page switches
-    "guarded_commands": 1,
+    "guarded_commands": 1, "guarded_hold": True,
   }
 
 
@@ -230,7 +234,7 @@ def create_app(bridge, broker, config) -> web.Application:
           raise ValueError
       elif action == "hold":
         # A water temperature and a time; the bridge checks both again, the temperature for the sensor.
-        if set(values) - {"action", "temperature", "minutes"}:
+        if set(values) - {"action", "temperature", "minutes"} - guarded_fields:
           raise ValueError
         target, minutes = values.get("temperature"), values.get("minutes")
         low, high = config.water_targets
