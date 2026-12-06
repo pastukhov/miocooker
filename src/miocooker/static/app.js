@@ -140,7 +140,8 @@
     if (state.mode === "precook") return { text: clock(state.delay ?? state.remaining ?? 0), hint: t.startIn, heat: "warm" };
     if (state.cooking) return { text: clock(state.remaining ?? 0), hint: t.left, heat: "heat" };
     if (state.keep_warm) return { text: clock(state.keep_warm_minutes ?? 0), hint: t.keeping, heat: "warm" };
-    if (Number.isInteger(state.temperature)) return { text: `${state.temperature}°`, hint: t.bottom, heat: "idle" };
+    // The idle temperature is the bottom's; the dial shows the number alone, the facts line names it.
+    if (Number.isInteger(state.temperature)) return { text: `${state.temperature}°`, hint: "", heat: "idle" };
     return { text: "", hint: "", heat: "idle" };
   }
 
