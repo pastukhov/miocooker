@@ -17,6 +17,7 @@ from ..profiles import PROGRAMS
 DEFAULT_PROGRAMS = {
   "cereals": "jingzhu", "milk_porridge": "zhuzhou", "baking": "cake",
   "express": "kuaizhu", "one": "refan", "two": "sweet_rice", "vacuum": "hold",
+  "steam": "steam", "boiling": "boiling",
   "yogurt": "yoghurt", "soup": "cooking", "preheat": "baowen",
 }
 YANDEX_PROGRAMS = frozenset({

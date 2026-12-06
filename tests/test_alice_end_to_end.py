@@ -158,7 +158,7 @@ async def test_ten_programs_and_guarded_sous_vide(stack):
   assert [reheat["name"], sticky["name"]] == ["Разогрев риса", "Клейкий рис"]
   programs = next(c["parameters"]["modes"] for c in cooker["capabilities"] if c["type"] == MODE)
   assert not {"one", "two"} & {mode["value"] for mode in programs}
-  assert len(programs) == 8 and {"value": "vacuum"} in programs
+  assert len(programs) == 10 and {"value": "vacuum"} in programs
 
   def action(device, kind, instance, value):
     return {"payload": {"devices": [{"id": device, "capabilities": [
@@ -191,3 +191,14 @@ async def test_named_recipe_starts_only_its_profile_on_emulator(stack, profile):
   starts = [r for r in stack.fake.requests if r["method"] == "set_start"]
   expected = profiles.profile_hex(stack.bridge.cooker.group, profile)
   assert [r["params"] for r in starts] == [[profiles.sealed(profiles.with_keep_warm(expected, False))]]
+
+@pytest.mark.parametrize("recipe,minutes", [("steam", 20), ("boiling", 10)])
+async def test_single_stage_recipe(stack, recipe, minutes):
+  body = start_body()
+  body["payload"]["devices"][0]["capabilities"][1]["state"]["value"] = recipe
+  stack.fake.outcomes["get_prop"] = [WAITING, RUNNING]
+  assert outcomes(await act(stack.client, recipe, body)) == [{"status": "DONE"}] * 2
+  commands = [r for r in stack.fake.requests if r["method"] == "set_start"]
+  assert len(commands) == 1
+  packet = bytes.fromhex(commands[0]["params"][0])
+  assert packet[:2].hex() == "0103" and packet[3:5] == bytes([0, minutes])

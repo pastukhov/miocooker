@@ -106,11 +106,11 @@ async def test_state(panel):
   }
   # Rice, porridge, reheating and cooking may be started later; cake, yoghurt and keeping warm may not, nor a hold.
   assert [program["id"] for program in view["programs"] if program.get("schedule")] == [
-    "jingzhu", "kuaizhu", "zhuzhou", "refan", "cooking", "sweet_rice",
+    "jingzhu", "kuaizhu", "zhuzhou", "refan", "cooking", "sweet_rice", "steam", "boiling",
   ]
   # The same six may end in the cooker keeping the dish warm, where the page offers its saved setting.
   assert [program["id"] for program in view["programs"] if program.get("warm_after")] == [
-    "jingzhu", "kuaizhu", "zhuzhou", "refan", "cooking", "sweet_rice",
+    "jingzhu", "kuaizhu", "zhuzhou", "refan", "cooking", "sweet_rice", "steam", "boiling",
   ]
   assert view["auto_keep_warm"] is True  # on until the page switches it
 

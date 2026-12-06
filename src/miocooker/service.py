@@ -57,6 +57,7 @@ class Bridge:
     self._device_id = ""
     self._discovery = None
     self._hold = None
+    self._recipe = None
     self.settings = settings.load(config.settings_path)
 
   @property
@@ -89,6 +90,11 @@ class Bridge:
       target=self._hold["temperature"] if self._hold else None,
       language=self.config.language, now=datetime.now().astimezone(),
     )
+    if self._recipe in profiles.COOKING_PRESETS and payload["program"] == "cooking" and payload["cooking"]:
+      program = profiles.PROGRAMS[self._recipe]
+      payload.update(program=program.id, program_label=program.name_ru if self.config.language == "ru" else program.name)
+    else:
+      self._recipe = None
     payload["auto_keep_warm"] = self.auto_keep_warm
     self._latest = payload
     if changed(self._previous, payload):
@@ -320,6 +326,7 @@ class Bridge:
                 command["profile"], auto_keep_warm=warmth, retries=0,
               )
               self._hold = None
+              self._recipe = command["profile"]
               result["program"] = command["profile"]
               if warmth is not None:
                 result["auto_keep_warm"] = warmth
@@ -380,6 +387,7 @@ class Bridge:
         )
         sent = await self.cooker.start(profile, minutes, delay=delay, auto_keep_warm=auto_keep_warm)
         self._hold = None  # the cooker was given another program; a refused start leaves a hold as it is
+        self._recipe = profile.lower()
         result["profile"] = sent
         result["program"] = profile.lower() if profile.lower() in profiles.PROGRAMS else None
         if minutes is not None:

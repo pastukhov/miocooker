@@ -153,6 +153,19 @@ def with_duration(profile: str, minutes: int) -> str:
   return _sealed(data)
 
 
+# Single-stage presets on the normal cookers' factory boiling/steaming curve.
+# The appliance reports the base menu 0103 for all three choices.
+COOKING_PRESETS = {"steam": 20, "boiling": 10}
+PROGRAMS.update({
+  "steam": Program("steam", "0103", "Steam", "На пару", "Use the steam basket", "Для паровой корзины"),
+  "boiling": Program("boiling", "0103", "Boil", "Варка", "Cook in water", "Варка в воде"),
+})
+for group_name, group_profiles in PROFILES.items():
+  if group_name != "MODEL_PRESSURE":
+    for recipe, minutes in COOKING_PRESETS.items():
+      group_profiles[recipe] = with_duration(group_profiles["cooking"], minutes)
+
+
 SCHEDULE_FLAG = 0x40  # byte 2: the program may be given a time to be ready
 READY_FLAG = 0x80     # byte 9: bytes 9 and 10 then say at what time of day the dish is ready
 KEEP_WARM_FLAG = 0x20  # byte 2: the program may end in the cooker keeping the dish warm
