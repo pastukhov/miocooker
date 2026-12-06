@@ -26,6 +26,7 @@
       minutes: russian("минута", "минуты", "минут"), hours: russian("час", "часа", "часов"),
       started: (name, length) => `Запущено: ${name}${length ? ` (${length})` : ""}.`,
       stopped: "Остановлено.",
+      step: (step, of) => `ступень ${step} из ${of}`,
       failure: (reason) => `Не получилось: ${reason}.`,
       failed: {
         invalid_command: "неверная команда", unreachable: "мультиварка не отвечает",
@@ -61,6 +62,7 @@
       minutes: english("minute", "minutes"), hours: english("hour", "hours"),
       started: (name, length) => `Started: ${name}${length ? ` (${length})` : ""}.`,
       stopped: "Stopped.",
+      step: (step, of) => `step ${step} of ${of}`,
       failure: (reason) => `It did not work: ${reason}.`,
       failed: {
         invalid_command: "invalid command", unreachable: "the cooker is not answering",
@@ -269,11 +271,12 @@
     set(controlTitle, t.control);
 
     const holding = cooking && !!view.hold_running;
-    const sousVide = view.programs.find((program) => program.id === "hold");
+    // A hold or a recipe that is one: shown by its own name, not by the yoghurt program the cooker reports.
+    const running = cooking ? view.programs.find((item) => item.id === state?.program && item.temperature_min !== undefined) : null;
     const details = [];
     if (!away && state) {
       const busyCooker = cooking || state.keep_warm;
-      if (busyCooker && state.program_label) details.push(holding && sousVide ? sousVide.name : state.program_label);
+      if (busyCooker && state.program_label) details.push(running ? running.name : state.program_label);
       // A hold has no stages of its own; the one the cooker reports belongs to its yoghurt program.
       // A wait for a scheduled start has none either: the cooker repeats its first stage then.
       if (cooking && state.mode !== "precook" && state.stage_label && !holding) details.push(state.stage_label);
@@ -291,27 +294,32 @@
           details.push(t.ready(clock(hour * 60 + minute), tomorrow));
         }
       }
+      // A recipe in steps names the step the cooker is on.
+      if (busyCooker && Array.isArray(state.step)) details.push(t.step(state.step[0], state.step[1]));
       if (busyCooker && state.start_time) details.push(`${t.since} ${state.start_time}`);
     }
     set(facts, details.join(", "));
 
     // While the cooker is busy the list shows its program, otherwise what was chosen.
-    if (cooking) select.value = holding ? "hold" : state.program;
+    // A plain hold shows as the yoghurt program: the list names it "hold"; a recipe has its own entry.
+    if (cooking) select.value = view.programs.some((item) => item.id === state.program) ? state.program : holding ? "hold" : state.program;
     else if (chosen && view.programs.some((program) => program.id === chosen)) select.value = chosen;
     if (!view.programs.some((program) => program.id === select.value)) select.value = "";
     const program = view.programs.find((item) => item.id === select.value) || null;
-    const isHold = !!program && program.id === "hold";
+    const isHold = !!program && program.temperature_min !== undefined;  // the hold and the recipes that are one
+    // The multicooker takes a temperature of its own; the other recipes keep theirs.
+    const manual = isHold && program.temperature_min < program.temperature_max;
     select.disabled = busy || away || !state || cooking;
     set(description, program ? program.description : "");
 
     // The water temperature of a hold: the one the cooker keeps while it holds, otherwise one to choose.
     const heatReported = holding ? view.hold_running.temperature : null;
     heatField.hidden = !isHold;
-    heatFixed.hidden = !isHold || heatReported === null;
-    heatAmount.hidden = !isHold || heatReported !== null;
+    heatFixed.hidden = !isHold || (manual && heatReported === null);
+    heatAmount.hidden = !isHold || !manual || heatReported !== null;
     if (isHold) {
-      if (heatReported !== null) {
-        set(heatFixed, `${heatReported} ${t.degrees}`);
+      if (heatReported !== null || !manual) {
+        set(heatFixed, `${heatReported ?? program.temperature_min} ${t.degrees}`);
       } else {
         heat.min = program.temperature_min;
         heat.max = program.temperature_max;
@@ -328,7 +336,7 @@
     if (editable) {
       if (filledFor !== program.id) {  // another program: its own values
         minutes.value = program.minutes;
-        if (isHold) heat.value = 60;
+        if (isHold) heat.value = program.temperature ?? 60;
         filledFor = program.id;
       }
       minutes.min = program.minutes_min;
@@ -440,14 +448,17 @@
       set(message, t.failure(t.failed.duration));
       return;
     }
-    if (program.id === "hold") {
-      const water = Number(heat.value);
-      if (!(heat.value.trim() && heat.checkValidity())) {
+    const manual = program.temperature_min < program.temperature_max;
+    if (program.temperature_min !== undefined) {
+      // The hold sets its temperature itself; the multicooker too, the other recipes keep theirs.
+      const water = manual ? Number(heat.value) : program.temperature_min;
+      if (manual && !(heat.value.trim() && heat.checkValidity())) {
         set(message, t.failure(t.failed.temperature));
         return;
       }
-      send({ action: "hold", temperature: water, minutes: wanted },
-        t.started(program.name, `${water} ${t.degrees}, ${length(wanted)}`));
+      const start = program.id === "hold" ? { action: "hold", temperature: water, minutes: wanted }
+        : { action: "start", profile: program.id, minutes: wanted, ...(manual ? { temperature: water } : {}) };
+      send(start, t.started(program.name, `${water} ${t.degrees}, ${length(wanted)}`));
       return;
     }
     const later = delayField.hidden ? "" : delay.value.trim();

@@ -94,7 +94,7 @@ def test_checksum_of_the_factory_profiles():
   # Most factory profiles end with the checksum; the rest were captured with other bytes there.
   verified = sum(
     profiles.checksum(bytes.fromhex(profile)[:-2]) == int(profile[-4:], 16)
-    for programs in profiles.PROFILES.values() for name, profile in programs.items() if name not in profiles.COOKING_PRESETS
+    for programs in profiles.PROFILES.values() for name, profile in programs.items() if name not in profiles.PRESETS
   )
   assert verified == 27
   profile = profiles.PROFILES["MODEL_NORMAL_GROUP1"]["refan"]  # one without a valid checksum
@@ -119,7 +119,7 @@ def test_which_programs_start_later():
   # The pressure models schedule their express rice instead of plain cooking.
   always = {"jingzhu", "kuaizhu", "zhuzhou", "refan", "sweet_rice"}
   for group, programs in profiles.PROFILES.items():
-    extra = {"quick_rice"} if group == "MODEL_PRESSURE" else {"cooking", "steam", "boiling"}
+    extra = {"quick_rice"} if group == "MODEL_PRESSURE" else {"cooking", "steam", "boiling", "baby_food", "macaroni", "pasta"}
     assert {name for name, profile in programs.items() if profiles.can_schedule(profile)} == always | extra, group
 
 
@@ -129,7 +129,8 @@ def test_which_programs_keep_warm():
   # their cooking and express rice too.
   always = {"jingzhu", "kuaizhu", "zhuzhou", "refan", "sweet_rice"}
   for group, programs in profiles.PROFILES.items():
-    extra = {"cooking", "quick_rice"} if group == "MODEL_PRESSURE" else {"cooking", "steam", "boiling"}
+    extra = ({"cooking", "quick_rice"} if group == "MODEL_PRESSURE"
+             else {"cooking", "steam", "boiling", "baby_food", "macaroni", "pasta"})
     assert {name for name, profile in programs.items() if profiles.can_keep_warm(profile)} == always | extra, group
   # The factory profiles differ in their choice: rice, quick rice, porridge and glutinous rice keep warm,
   # reheating and cooking do not.

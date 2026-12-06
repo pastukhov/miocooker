@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from miocooker import profiles
 from miocooker.cooker import CookerStatus
 from miocooker.protocol import MiioError
-from conftest import HOLD_RUNNING, RUNNING, make_bridge
+from conftest import HOLD_RUNNING, RUNNING, WAITING, make_bridge
 
 async def test_start_command():
   bridge, cooker, broker = make_bridge()
@@ -257,7 +257,7 @@ async def test_bad_commands_are_reported():
   for payload, fragment in [
     (b"not json", "JSON"), (b"[1, 2]", "JSON object"), (b'{"action":"fly"}', "Unknown action"),
     (b'{"action":"start"}', "profile"), (b'{"action":"start","profile":5}', "profile"),
-    (b'{"action":"start","profile":"pizza"}', "pizza"),
+    (b'{"action":"start","profile":"lasagna"}', "lasagna"),
     (b'{"action":"raw","method":"miio.info"}', "allow_raw"),
   ]:
     result = await bridge._execute(broker, payload)
@@ -402,3 +402,109 @@ async def ok_handshake():
 
 async def failing_handshake():
   raise MiioError("192.0.2.10 did not answer in time")
+
+
+async def test_hold_recipes():
+  # A dish that is a hold: the recipe's water temperature and time, the multicooker's chosen by the cook.
+  bridge, cooker, broker = make_bridge()
+  band = bridge.config.hold_band
+  result = await bridge._execute(broker, b'{"action":"start","profile":"stewing"}')
+  assert (result["ok"], result["program"], result["temperature"], result["minutes"]) == (True, "stewing", 95, 120)
+  assert cooker.calls[0] == ("hold", band(95), 120) and result["profile"] == profiles.hold_profile(profiles.DEFAULT_GROUP, band(95), 120)
+  assert bridge.hold == {"temperature": 95, "minutes": 120}
+  # While the cooker runs it the state names the dish and its target, not the yoghurt program.
+  cooker.value = CookerStatus.from_values(HOLD_RUNNING)
+  state = await bridge._publish_state(broker, cooker.value)
+  assert (state["program"], state["program_label"], state["target"]) == ("stewing", "Тушение", 95)
+  # Another program ends it; a program started at the panel is never called by a recipe's name.
+  cooker.value = CookerStatus.from_values(RUNNING)
+  state = await bridge._publish_state(broker, cooker.value)
+  assert (state["program"], state["target"], bridge.hold) == ("jingzhu", None, None)
+  result = await bridge._execute(broker, b'{"action":"start","profile":"sauce","minutes":30}')
+  assert (result["ok"], result["minutes"]) == (True, 30) and cooker.calls[-2] == ("hold", band(90), 30)
+  result = await bridge._execute(broker, b'{"action":"start","profile":"multicooker","temperature":80}')
+  assert (result["ok"], result["temperature"], result["minutes"]) == (True, 80, 60)
+  assert cooker.calls[-2] == ("hold", band(80), 60)
+  # A preset on a factory curve is named by its recipe while the cooker shows that curve.
+  result = await bridge._execute(broker, b'{"action":"start","profile":"baby_food"}')
+  assert (result["ok"], result["program"]) == (True, "baby_food")
+  soup = CookerStatus.from_values([RUNNING[0], profiles.PROGRAMS["cooking"].menu, *RUNNING[2:]])
+  cooker.value = soup
+  state = await bridge._publish_state(broker, cooker.value)
+  assert (state["program"], state["program_label"]) == ("baby_food", "Детское питание")
+
+
+@pytest.mark.parametrize("command", [
+  b'{"action":"start","profile":"stewing","temperature":60}',  # its temperature is the recipe's
+  b'{"action":"start","profile":"stewing","delay":5}',  # a hold is not started later
+  b'{"action":"start","profile":"stewing","auto_keep_warm":true}',  # nor does it keep warm
+  b'{"action":"start","profile":"stewing","minutes":721}',
+  b'{"action":"start","profile":"stewing","minutes":true}',
+  b'{"action":"start","profile":"multicooker","temperature":120}',
+  b'{"action":"start","profile":"multicooker","temperature":"80"}',
+])
+async def test_hold_recipes_refuse_what_they_do_not_take(command):
+  bridge, cooker, broker = make_bridge()
+  result = await bridge._execute(broker, command)
+  assert result["ok"] is False and result["error"] and cooker.calls == []
+
+
+def with_mode(values, mode):
+  return CookerStatus.from_values([mode, *values[1:]])
+
+
+async def test_recipe_in_steps():
+  # Each step runs to its end; then the cooker, which keeps warm, is stopped and given the next step.
+  from miocooker import service as module
+  bridge, cooker, broker = make_bridge()
+  band = bridge.config.hold_band
+  original, module.CHAIN_PAUSE = module.CHAIN_PAUSE, 0
+  try:
+    result = await bridge._execute(broker, b'{"action":"start","profile":"pilaf"}')
+    assert (result["ok"], result["program"]) == (True, "pilaf") and cooker.calls[0] == ("hold", band(96), 15)
+    cooker.value = CookerStatus.from_values(HOLD_RUNNING)
+    state = await bridge._publish_state(broker, cooker.value)
+    assert (state["program"], state["step"], state["target"]) == ("pilaf", [1, 2], 96)
+    cooker.value = with_mode(WAITING, "autokeepwarm")
+    state = await bridge._publish_state(broker, cooker.value)
+    assert cooker.calls[2:] == [("stop",), ("hold", band(85), 30)]
+    cooker.value = CookerStatus.from_values(HOLD_RUNNING)
+    state = await bridge._publish_state(broker, cooker.value)
+    assert (state["program"], state["step"], state["target"]) == ("pilaf", [2, 2], 85)
+    # The last step ends the recipe: nothing more is sent, and the state forgets it.
+    cooker.value = with_mode(WAITING, "autokeepwarm")
+    state = await bridge._publish_state(broker, cooker.value)
+    cooker.value = CookerStatus.from_values(WAITING)
+    state = await bridge._publish_state(broker, cooker.value)
+    assert "step" not in state and state["target"] is None
+    assert len(cooker.calls) == 4
+    # A program as the second step, with the saved choice of keeping warm.
+    result = await bridge._execute(broker, b'{"action":"start","profile":"bread"}')
+    assert (result["ok"], cooker.calls[-2]) == (True, ("hold", band(38), 60))
+    cooker.value = CookerStatus.from_values(HOLD_RUNNING)
+    await bridge._publish_state(broker, cooker.value)
+    cooker.value = with_mode(WAITING, "autokeepwarm")
+    state = await bridge._publish_state(broker, cooker.value)
+    # The cake curve with its fifty minutes: no later start, and no keeping warm, which the cake cannot.
+    assert cooker.calls[-2][0] == "stop"  # the stub leaves the minutes to the client, as named
+    assert cooker.calls[-1] == ("start", profiles.PROFILES[profiles.DEFAULT_GROUP]["cake"], 50)
+    # A stop at the panel ends the recipe: the second step never starts.
+    cooker.value = with_mode(WAITING, "cancel")
+    await bridge._publish_state(broker, cooker.value)
+    cooker.value = with_mode(WAITING, "autokeepwarm")
+    await bridge._publish_state(broker, cooker.value)
+    assert len(cooker.calls) == 8
+    # The gateway's own stop ends it too.
+    result = await bridge._execute(broker, b'{"action":"start","profile":"pilaf"}')
+    cooker.value = CookerStatus.from_values(HOLD_RUNNING)
+    await bridge._publish_state(broker, cooker.value)
+    result = await bridge._execute(broker, b'{"action":"stop"}')
+    cooker.value = with_mode(WAITING, "autokeepwarm")
+    await bridge._publish_state(broker, cooker.value)
+    assert len(cooker.calls) == 12
+    # Nothing of a single recipe is accepted.
+    for command in (b'{"action":"start","profile":"pilaf","minutes":30}', b'{"action":"start","profile":"pilaf","delay":5}'):
+      result = await bridge._execute(broker, command)
+      assert result["ok"] is False
+  finally:
+    module.CHAIN_PAUSE = original

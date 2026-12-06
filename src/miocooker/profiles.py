@@ -153,17 +153,25 @@ def with_duration(profile: str, minutes: int) -> str:
   return _sealed(data)
 
 
-# Single-stage presets on the normal cookers' factory boiling/steaming curve.
-# The appliance reports the base menu 0103 for all three choices.
-COOKING_PRESETS = {"steam": 20, "boiling": 10}
+# Single-stage presets: a factory curve of the normal cookers with another duration,
+# the factory program and its minutes. The appliance reports the base menu for each.
+PRESETS = {
+  "steam": ("cooking", 20), "boiling": ("cooking", 10), "baby_food": ("cooking", 25),
+  "macaroni": ("cooking", 12), "pasta": ("cooking", 10), "pizza": ("cake", 50),
+}
 PROGRAMS.update({
   "steam": Program("steam", "0103", "Steam", "На пару", "Use the steam basket", "Для паровой корзины"),
   "boiling": Program("boiling", "0103", "Boil", "Варка", "Cook in water", "Варка в воде"),
+  "baby_food": Program("baby_food", "0103", "Baby food", "Детское питание",
+                       "Steam for a baby's portion", "Паровая корзина, детская порция"),
+  "macaroni": Program("macaroni", "0103", "Macaroni", "Макароны", "Boil pasta in water", "Варка макарон в воде"),
+  "pasta": Program("pasta", "0103", "Pasta", "Паста", "Boil pasta in water", "Варка пасты в воде"),
+  "pizza": Program("pizza", "0100", "Pizza", "Пицца", "Bake on the cake curve", "Выпечка на кривой торта"),
 })
 for group_name, group_profiles in PROFILES.items():
   if group_name != "MODEL_PRESSURE":
-    for recipe, minutes in COOKING_PRESETS.items():
-      group_profiles[recipe] = with_duration(group_profiles["cooking"], minutes)
+    for recipe, (base, minutes) in PRESETS.items():
+      group_profiles[recipe] = with_duration(group_profiles[base], minutes)
 
 
 SCHEDULE_FLAG = 0x40  # byte 2: the program may be given a time to be ready
@@ -301,6 +309,63 @@ def hold_profile(group: str, target: int, minutes: int) -> str:
   data[3], data[4] = divmod(minutes, 60)
   data[7] = data[8] = 0
   return _sealed(data)
+
+
+# Recipes that are a hold at one temperature of the water in °C, and their minutes.
+# The time includes the heating up, which is slow from cold water.
+HOLD_RECIPES = {
+  "stewing": (95, 120), "slow_cook": (90, 240), "aspic": (96, 360), "fowl": (95, 180),
+  "sauce": (90, 45), "cheesecake": (90, 90), "dessert": (85, 60), "multicooker": (90, 60),
+}
+# The hold recipes whose temperature and time are the cook's to set.
+MANUAL_RECIPES = frozenset({"multicooker"})
+PROGRAMS.update({
+  "stewing": Program("stewing", "", "Stewing", "Тушение", "Simmer at 95 °C for two hours",
+                     "Тушение при 95 °C два часа"),
+  "slow_cook": Program("slow_cook", "", "Slow cook", "Томление", "Slow cooking at 90 °C for four hours",
+                       "Томление при 90 °C четыре часа"),
+  "aspic": Program("aspic", "", "Aspic", "Холодец", "A gentle simmer at 96 °C for six hours",
+                   "Едва кипит при 96 °C шесть часов"),
+  "fowl": Program("fowl", "", "Fowl", "Дичь", "Braise at 95 °C for three hours",
+                  "Тушение при 95 °C три часа"),
+  "sauce": Program("sauce", "", "Sauce", "Соус", "Simmer at 90 °C for 45 minutes",
+                   "Уваривание при 90 °C 45 минут"),
+  "cheesecake": Program("cheesecake", "", "Cheesecake", "Чизкейк", "A bain-marie at 90 °C for 90 minutes",
+                        "На водяной бане при 90 °C 90 минут"),
+  "dessert": Program("dessert", "", "Dessert", "Десерты", "A custard at 85 °C for an hour",
+                     "Крем при 85 °C один час"),
+  "multicooker": Program("multicooker", "", "Multicooker", "Мультиповар",
+                         "Keeps the water at a chosen temperature for a chosen time",
+                         "Держит воду при выбранной температуре выбранное время"),
+})
+
+
+# Recipes in steps, each a hold at a water temperature ("hold", °C, minutes) or a built-in program
+# with its minutes. The gateway starts the next step when the cooker ends the one before it.
+CHAIN_RECIPES = {
+  "bread": (("hold", 38, 60), ("cake", None, 50)),  # the dough rises, then bakes
+  "pilaf": (("hold", 96, 15), ("hold", 85, 30)),  # boils, then simmers
+}
+PROGRAMS.update({
+  "bread": Program("bread", "", "Bread", "Хлеб", "The dough rises at 38 °C for an hour, then bakes for 50 minutes",
+                   "Расстойка при 38 °C час, затем выпечка 50 минут"),
+  "pilaf": Program("pilaf", "", "Pilaf", "Плов", "Boils for 15 minutes, then simmers at 85 °C for half an hour",
+                   "Кипение 15 минут, затем томление при 85 °C полчаса"),
+})
+
+
+# Recipes in steps, each a hold at a water temperature ("hold", °C, minutes) or a built-in program
+# with its minutes. The gateway starts the next step when the cooker ends the one before it.
+CHAIN_RECIPES = {
+  "bread": (("hold", 38, 60), ("cake", None, 50)),  # the dough rises, then bakes
+  "pilaf": (("hold", 96, 15), ("hold", 85, 30)),  # boils, then simmers
+}
+PROGRAMS.update({
+  "bread": Program("bread", "", "Bread", "Хлеб", "The dough rises at 38 °C for an hour, then bakes for 50 minutes",
+                   "Расстойка при 38 °C час, затем выпечка 50 минут"),
+  "pilaf": Program("pilaf", "", "Pilaf", "Плов", "Boils for 15 minutes, then simmers at 85 °C for half an hour",
+                   "Кипение 15 минут, затем томление при 85 °C полчаса"),
+})
 
 
 def valid_profile_hex(profile: str) -> bool:

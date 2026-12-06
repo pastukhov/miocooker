@@ -82,6 +82,14 @@ def discovery(topics, *, device_id: str, name: str, model: str | None,
       f"start_{program_id}", f"{title('Запустить', 'Start')}: {program.name_ru if ru else program.name}",
       {"action": "start", "profile": program_id}, "mdi:play",
     )
+  if profiles.holds(group):
+    # The dishes that are a hold start the same way, with their own temperature and time.
+    for recipe_id in (*profiles.HOLD_RECIPES, *profiles.CHAIN_RECIPES):
+      program = profiles.PROGRAMS[recipe_id]
+      components[f"start_{recipe_id}"] = button(
+        f"start_{recipe_id}", f"{title('Запустить', 'Start')}: {program.name_ru if ru else program.name}",
+        {"action": "start", "profile": recipe_id}, "mdi:play",
+      )
 
   device = {
     "identifiers": [device_id], "name": name, "manufacturer": "Xiaomi",

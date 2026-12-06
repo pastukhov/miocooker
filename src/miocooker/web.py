@@ -69,6 +69,13 @@ def command_guard_deadline(command: dict) -> float | None:
       raise ValueError("guarded start requires a factory program id")
     if "auto_keep_warm" in command and type(command["auto_keep_warm"]) is not bool:
       raise ValueError("auto_keep_warm must be boolean")
+    if profile in profiles.MANUAL_RECIPES:
+      # The multicooker: a water temperature and a time, as the hold takes them; the bridge checks both.
+      allowed |= {"temperature", "minutes"}
+      if any(key in command and type(command[key]) is not int for key in ("temperature", "minutes")):
+        raise ValueError("guarded start of this recipe requires integer temperature and minutes")
+    elif {"temperature", "minutes"} & set(command):
+      raise ValueError("this recipe takes neither a temperature nor a time")
   elif action == "hold":
     allowed |= {"temperature", "minutes"}
     if set(command) - allowed or any(type(command.get(key)) is not int for key in ("temperature", "minutes")):
@@ -122,10 +129,38 @@ def view(bridge, config) -> dict:
     "temperature_min": low, "temperature_max": high,
     "minutes_min": profiles.HOLD_MINUTES[0], "minutes_max": profiles.HOLD_MINUTES[1],
   }
+  def recipe(recipe_id: str) -> dict:
+    # A dish that is a hold: its water temperature and time, the multicooker's chosen by the cook.
+    known, (water, minutes) = profiles.PROGRAMS[recipe_id], profiles.HOLD_RECIPES[recipe_id]
+    manual = recipe_id in profiles.MANUAL_RECIPES
+    return {
+      "id": recipe_id,
+      "name": known.name_ru if russian else known.name,
+      "description": known.description_ru if russian else known.description,
+      "minutes": minutes, "minutes_min": profiles.HOLD_MINUTES[0], "minutes_max": profiles.HOLD_MINUTES[1],
+      "temperature_min": low if manual else water, "temperature_max": high if manual else water,
+      "temperature": water,
+      "schedule": False, "warm_after": False,
+    }
+
+  def steps(recipe_id: str) -> dict:
+    # A recipe in steps: the gateway starts each step as the cooker ends the one before.
+    known = profiles.PROGRAMS[recipe_id]
+    total = sum(minutes for _, _, minutes in profiles.CHAIN_RECIPES[recipe_id])
+    return {
+      "id": recipe_id,
+      "name": known.name_ru if russian else known.name,
+      "description": known.description_ru if russian else known.description,
+      "minutes": total, "minutes_min": total, "minutes_max": total,
+      "schedule": False, "warm_after": False,
+    }
+
   # The pressure models keep another layout and offer no hold.
   choices = [describe(program, profile) for program, profile in offered.items()]
   if profiles.holds(group):
     choices.append(sous_vide)
+    choices.extend(recipe(recipe_id) for recipe_id in profiles.HOLD_RECIPES)
+    choices.extend(steps(recipe_id) for recipe_id in profiles.CHAIN_RECIPES)
   return {
     "name": config.name, "language": config.language, "model": bridge.cooker.model,
     "reachable": bridge.reachable, "state": bridge.state,
@@ -211,7 +246,25 @@ def create_app(bridge, broker, config) -> web.Application:
       action = values["action"]
       deadline = command_guard_deadline(values)
       guarded_fields = {"guard", "request_id"} if deadline is not None else set()
-      if action == "start":
+      if action == "start" and values.get("profile") in profiles.HOLD_RECIPES and profiles.holds(
+          profiles.group_for_model(bridge.cooker.model)):
+        # A hold recipe: its time and, for the multicooker, its water temperature; the bridge checks both again.
+        manual = values["profile"] in profiles.MANUAL_RECIPES
+        if set(values) - {"action", "profile", "minutes"} - ({"temperature"} if manual else set()) - guarded_fields:
+          raise ValueError
+        if "minutes" in values and (type(values["minutes"]) is not int
+                                    or not profiles.HOLD_MINUTES[0] <= values["minutes"] <= profiles.HOLD_MINUTES[1]):
+          raise ValueError
+        low, high = config.water_targets
+        if "temperature" in values and (type(values["temperature"]) is not int
+                                        or not low <= values["temperature"] <= high):
+          raise ValueError
+      elif action == "start" and values.get("profile") in profiles.CHAIN_RECIPES and profiles.holds(
+          profiles.group_for_model(bridge.cooker.model)):
+        # A recipe in steps: it takes nothing but its name; the gateway runs its steps.
+        if set(values) - {"action", "profile"} - guarded_fields:
+          raise ValueError
+      elif action == "start":
         # Only built-in programs start from the page; raw profiles stay with MQTT and the CLI.
         known = profiles.PROFILES[profiles.group_for_model(bridge.cooker.model)]
         if (set(values) - {"action", "profile", "minutes", "delay", "auto_keep_warm"} - guarded_fields

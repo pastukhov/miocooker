@@ -12,13 +12,18 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from ..profiles import PROGRAMS
+from ..profiles import CHAIN_RECIPES, HOLD_RECIPES, MANUAL_RECIPES, PROGRAMS
 
 DEFAULT_PROGRAMS = {
   "cereals": "jingzhu", "milk_porridge": "zhuzhou", "baking": "cake",
   "express": "kuaizhu", "one": "refan", "two": "sweet_rice", "vacuum": "hold",
-  "steam": "steam", "boiling": "boiling",
-  "yogurt": "yoghurt", "soup": "cooking", "preheat": "baowen",
+  "steam": "steam", "boiling": "boiling", "baby_food": "baby_food", "macaroni": "macaroni", "pasta": "pasta",
+  "pizza": "pizza", "yogurt": "yoghurt", "soup": "cooking", "preheat": "baowen",
+  # Dishes that are a hold at one temperature, and the multicooker: a hold with the temperature and time set.
+  "stewing": "stewing", "slow_cook": "slow_cook", "aspic": "aspic", "fowl": "fowl", "sauce": "sauce",
+  "cheesecake": "cheesecake", "dessert": "dessert", "multicooker": "multicooker",
+  # Recipes in steps: the gateway starts the second step when the first has run.
+  "bread": "bread", "pilaf": "pilaf",
 }
 YANDEX_PROGRAMS = frozenset({
   "vacuum", "boiling", "baking", "dessert", "baby_food", "fowl", "frying", "yogurt",
@@ -118,7 +123,11 @@ def load_config(path: Path, *, environ=None) -> AliceConfig:
   programs = data.get("programs", DEFAULT_PROGRAMS)
   if (not isinstance(programs, dict) or not programs
       or any(k not in YANDEX_PROGRAMS or not isinstance(v, str) or (v not in PROGRAMS and v != "hold")
-             or (v == "hold") != (k == "vacuum") for k, v in programs.items())
+             or (v == "hold") != (k == "vacuum")
+             # The multicooker is its own mode; a hold recipe keeps its name, or is the vacuum.
+             or (v in MANUAL_RECIPES and k != v) or (v in HOLD_RECIPES and k not in (v, "vacuum"))
+             or (v in CHAIN_RECIPES and k != v)
+             for k, v in programs.items())
       or len(set(programs.values())) != len(programs)):
     raise ValueError("programs must map distinct Yandex modes to distinct built-in cooker programs")
   allow_start = data.get("allow_start", False)

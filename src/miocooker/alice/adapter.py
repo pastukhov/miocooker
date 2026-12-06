@@ -15,7 +15,11 @@ from .bridge import BridgeError
 ON = "devices.capabilities.on_off"
 MODE = "devices.capabilities.mode"
 RANGE = "devices.capabilities.range"
+from ..profiles import HOLD_RECIPES, MANUAL_RECIPES
+
 NAMED_RECIPES = {"refan": "Разогрев риса", "sweet_rice": "Клейкий рис"}
+# The Yandex modes that are a hold with a temperature of the cook's choosing: vacuum and the multicooker.
+MANUAL = frozenset({"vacuum"}) | MANUAL_RECIPES
 DURATIONS = dict(zip(("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"),
                      (30, 45, 60, 90, 120, 180, 240, 360, 480, 720), strict=True))
 IDLE = frozenset({"waiting", "finish", "finisha", "cancel"})
@@ -120,6 +124,10 @@ class Adapter:
   def available_programs(self):
     return {key: value for key, value in sorted(self.config.programs.items()) if value in self.catalog and value not in NAMED_RECIPES}
 
+  def manual_modes(self):
+    return {name for name, profile in self.available_programs().items()
+            if (name == "vacuum" and profile == "hold") or (name in MANUAL_RECIPES and profile == name)}
+
   def recipe_ids(self):
     return {f"{self.config.device_id}-{profile}": profile for profile in NAMED_RECIPES
             if profile in self.config.programs.values() and profile in self.catalog}
@@ -142,12 +150,13 @@ class Adapter:
         return None
       seen.add(program["id"])
       if program["id"] in self.config.programs.values():
-        if program["id"] == "hold":
+        if program["id"] == "hold" or program["id"] in MANUAL_RECIPES:
+          # A hold the cook sets: the gateway must run it on request, within the temperatures it names.
           if view.get("guarded_hold") is True:
             low, high = program.get("temperature_min"), program.get("temperature_max")
             if type(low) is not int or type(high) is not int or low > high:
               return None
-            catalog["hold"] = {"min": low, "max": high}
+            catalog[program["id"]] = {"min": low, "max": high}
           continue
         if type(program.get("warm_after")) is not bool:
           return None
@@ -194,10 +203,12 @@ class Adapter:
     if modes:
       caps.append({"type": MODE, "retrievable": True, "reportable": True,
                    "parameters": {"instance": "program", "modes": [{"value": mode} for mode in modes]}})
-    if "vacuum" in modes:
+    manual = self.manual_modes()
+    if manual:
+      limits = self.catalog[self.available_programs()[min(manual)]]
       caps.append({"type": RANGE, "retrievable": True, "reportable": True,
                    "parameters": {"instance": "temperature", "unit": "unit.temperature.celsius",
-                                  "random_access": True, "range": {**self.catalog["hold"], "precision": 1}}})
+                                  "random_access": True, "range": {**limits, "precision": 1}}})
     value = {
       "id": self.config.device_id, "name": self.config.name, "type": "devices.types.cooking.multicooker",
       "status_info": {"reportable": True}, "capabilities": caps, "properties": [],
@@ -210,7 +221,7 @@ class Adapter:
     return self.config.device_id + "-duration"
 
   def duration_description(self):
-    return {"id": self.duration_id, "name": "Время су-вида", "type": "devices.types.other",
+    return {"id": self.duration_id, "name": "Время готовки", "type": "devices.types.other",
             "description": ", ".join(f"{i} — {n} мин" for i, n in enumerate(DURATIONS.values(), 1)),
             "capabilities": [{"type": MODE, "retrievable": True, "reportable": False,
                               "parameters": {"instance": "program", "modes": [{"value": m} for m in DURATIONS]}}]}
@@ -220,16 +231,21 @@ class Adapter:
     on = state["cooking"] or state["keep_warm"] or state["mode"] in BUSY
     caps = [capability(ON, "on", on)]
     mode = None
+    offered, manual = self.available_programs(), self.manual_modes()
     if on:
-      if "vacuum" in self.available_programs() and isinstance(view.get("hold_running"), dict):
-        mode = "vacuum"
+      if manual and isinstance(view.get("hold_running"), dict):
+        # A hold runs: a recipe by its own name, the multicooker too, any other hold as vacuum.
+        mode = next((name for name, profile in offered.items() if profile == state.get("program")
+                     and (name in manual or profile in HOLD_RECIPES)), None)
+        if mode is None and "vacuum" in manual:
+          mode = "vacuum"
       elif not view.get("hold_running") and state.get("target") is None:
-        mode = next((name for name, profile in self.available_programs().items() if profile == state.get("program")), None)
+        mode = next((name for name, profile in offered.items() if profile == state.get("program")), None)
     elif self.selected_until > time.monotonic() and self.selected in self.available_programs():
       mode = self.selected
     if mode is not None:
       caps.append(capability(MODE, "program", mode))
-    if mode == "vacuum":
+    if mode is not None and manual and isinstance(view.get("hold_running"), dict):
       temperature = view["hold_running"].get("temperature") if on else self.temperature
       if temperature is not None:
         caps.append(capability(RANGE, "temperature", temperature))
@@ -257,12 +273,12 @@ class Adapter:
         else:
           result.append({"id": item["id"], "error_code": "DEVICE_UNREACHABLE"})
         continue
-      if item["id"] == self.duration_id and "vacuum" in self.available_programs() and self.online(view):
+      if item["id"] == self.duration_id and self.manual_modes() and self.online(view):
         mode = self.duration_mode if self.selected_until > time.monotonic() else None
         result.append({"id": self.duration_id, "capabilities": [capability(MODE, "program", mode)] if mode else []})
         continue
       code = ("DEVICE_NOT_FOUND" if item["id"] != self.config.device_id and not (
-                item["id"] == self.duration_id and "vacuum" in self.available_programs()) else
+                item["id"] == self.duration_id and self.manual_modes()) else
               "DEVICE_UNREACHABLE" if not self.online(view) else None)
       result.append({"id": item["id"], "error_code": code, "error_message": MESSAGES[code]} if code else
                     {"id": item["id"], "capabilities": self.states(view), "properties": []})
@@ -330,13 +346,13 @@ class Adapter:
     view = await self.view()
     if not authorized():
       raise AuthorizationRevoked()
-    if "vacuum" not in self.available_programs():
+    if not self.manual_modes():
       return "DEVICE_NOT_FOUND"
     if not self.online(view):
       return "DEVICE_UNREACHABLE"
     if view["state"]["mode"] not in IDLE or view["state"]["cooking"] or view["state"]["keep_warm"]:
       return "DEVICE_BUSY"
-    if self.selected != "vacuum" or self.selected_until <= time.monotonic():
+    if self.selected not in self.manual_modes() or self.selected_until <= time.monotonic():
       return "HUMAN_INVOLVEMENT_NEEDED"
     self.duration_mode = state["value"]
     self.selected_until = time.monotonic() + self.config.selection_ttl
@@ -396,22 +412,23 @@ class Adapter:
         return "NOT_SUPPORTED_IN_CURRENT_MODE"
     current = self.selected if self.selected_until > time.monotonic() else None
     chosen = program or current
-    temperature = self.temperature if current == chosen == "vacuum" else None
+    manual = self.manual_modes()
+    temperature = self.temperature if current == chosen and chosen in manual else None
     if adjustment is not None:
-      if chosen != "vacuum" or chosen not in offered:
+      if chosen not in manual or chosen not in offered:
         return "NOT_SUPPORTED_IN_CURRENT_MODE"
       value, relative = adjustment
       if relative and temperature is None:
         return "HUMAN_INVOLVEMENT_NEEDED"
       temperature = temperature + value if relative else value
-    if chosen == "vacuum" and temperature is not None:
-      limits = self.catalog.get("hold", {})
+    if chosen in manual and temperature is not None:
+      limits = self.catalog.get(offered[chosen], {})
       if not limits or not limits["min"] <= temperature <= limits["max"]:
         return "INVALID_VALUE"
     if power is True and chosen not in offered:
       return "HUMAN_INVOLVEMENT_NEEDED"
     if power is None:
-      if chosen != current or chosen != "vacuum":
+      if chosen != current or chosen not in manual:
         self.duration_mode = None
       self.temperature = temperature
       self.selected, self.selected_until = chosen, time.monotonic() + self.config.selection_ttl
@@ -422,10 +439,13 @@ class Adapter:
     if remaining <= 0.05:
       return "DEVICE_UNREACHABLE"
     command = {"action": "start" if power else "stop", "guard": {"expires_at": time.time() + remaining - 0.02}}
-    if power and chosen == "vacuum":
-      if temperature is None or current != "vacuum" or self.duration_mode not in DURATIONS:
+    if power and chosen in manual:
+      if temperature is None or current != chosen or self.duration_mode not in DURATIONS:
         return "HUMAN_INVOLVEMENT_NEEDED"
-      command.update(action="hold", temperature=temperature, minutes=DURATIONS[self.duration_mode])
+      if offered[chosen] == "hold":
+        command.update(action="hold", temperature=temperature, minutes=DURATIONS[self.duration_mode])
+      else:
+        command.update(profile=offered[chosen], temperature=temperature, minutes=DURATIONS[self.duration_mode])
     elif power:
       profile = offered[chosen]
       command["profile"] = profile

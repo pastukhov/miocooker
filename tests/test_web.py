@@ -85,13 +85,31 @@ async def test_state(panel):
   view = await (await panel.client.get("/api/state")).json()
   assert (view["name"], view["language"], view["model"]) == ("Мультиварка", "ru", None)
   assert (view["reachable"], view["state"]) == (None, None)
-  assert [program["id"] for program in view["programs"]] == PROGRAMS + ["hold"]
-  # The constant-temperature hold is the last choice, with what it takes: the water from 32 to 97 °C
-  # is the sensor's own range through the correction.
-  assert view["programs"][-1] == {
+  assert [program["id"] for program in view["programs"]] == (
+    PROGRAMS + ["hold"] + list(profiles.HOLD_RECIPES) + list(profiles.CHAIN_RECIPES))
+  # The constant-temperature hold comes after the built-in programs, with what it takes: the water from 32
+  # to 97 °C is the sensor's own range through the correction.
+  assert view["programs"][len(PROGRAMS)] == {
     "id": "hold", "name": "Су-вид", "description": "Держит воду при заданной температуре заданное время",
     "minutes": 60, "temperature_min": 32, "temperature_max": 97, "minutes_min": 1, "minutes_max": 720,
   }
+  # Then the dishes that are a hold: their water temperature and time; the multicooker's are the cook's.
+  assert view["programs"][len(PROGRAMS) + 1] == {
+    "id": "stewing", "name": "Тушение", "description": "Тушение при 95 °C два часа",
+    "minutes": 120, "temperature_min": 95, "temperature_max": 95, "temperature": 95,
+    "minutes_min": 1, "minutes_max": 720, "schedule": False, "warm_after": False,
+  }
+  # Then the recipes in steps: the time of all their steps together, and nothing else to set.
+  assert view["programs"][-2:] == [{
+    "id": "bread", "name": "Хлеб", "description": "Расстойка при 38 °C час, затем выпечка 50 минут",
+    "minutes": 110, "minutes_min": 110, "minutes_max": 110, "schedule": False, "warm_after": False,
+  }, {
+    "id": "pilaf", "name": "Плов", "description": "Кипение 15 минут, затем томление при 85 °C полчаса",
+    "minutes": 45, "minutes_min": 45, "minutes_max": 45, "schedule": False, "warm_after": False,
+  }]
+  multicooker = view["programs"][-3]
+  assert (multicooker["id"], multicooker["temperature_min"], multicooker["temperature_max"], multicooker["temperature"]) == (
+    "multicooker", 32, 97, 90)
   assert view["hold_running"] is None
   # The times come from the profile header; a fixed program offers no range.
   assert view["programs"][1] == {
@@ -104,14 +122,12 @@ async def test_state(panel):
     "minutes": 90, "minutes_min": 40, "minutes_max": 240, "duration": "1 час 30 минут",
     "duration_range": "от 40 минут до 4 часов", "schedule": True, "warm_after": True,
   }
-  # Rice, porridge, reheating and cooking may be started later; cake, yoghurt and keeping warm may not, nor a hold.
-  assert [program["id"] for program in view["programs"] if program.get("schedule")] == [
-    "jingzhu", "kuaizhu", "zhuzhou", "refan", "cooking", "sweet_rice", "steam", "boiling",
-  ]
-  # The same six may end in the cooker keeping the dish warm, where the page offers its saved setting.
-  assert [program["id"] for program in view["programs"] if program.get("warm_after")] == [
-    "jingzhu", "kuaizhu", "zhuzhou", "refan", "cooking", "sweet_rice", "steam", "boiling",
-  ]
+  # Rice, porridge, reheating, boiling and the like may be started later; cake, yoghurt, pizza, the hold
+  # recipes and keeping warm may not.
+  started_later = ["jingzhu", "kuaizhu", "zhuzhou", "refan", "cooking", "sweet_rice", "steam", "boiling", "baby_food", "macaroni", "pasta"]
+  assert [program["id"] for program in view["programs"] if program.get("schedule")] == started_later
+  # The same ones may end in the cooker keeping the dish warm, where the page offers its saved setting.
+  assert [program["id"] for program in view["programs"] if program.get("warm_after")] == started_later
   assert view["auto_keep_warm"] is True  # on until the page switches it
 
   # The state of the last poll appears without asking the cooker again.
@@ -154,8 +170,11 @@ async def test_english_labels():
     assert view["programs"][1]["name"] == "Kuaizhu"
     assert view["programs"][5]["duration_range"] == "6–12 hours"
     assert view["programs"][2]["duration"] == "1 hour 30 minutes"
-    assert view["programs"][-1]["name"] == "Sous-vide"
-    assert view["programs"][-1]["description"] == "Keeps the water at a set temperature for a set time"
+    assert view["programs"][len(PROGRAMS)]["name"] == "Sous-vide"
+    assert view["programs"][-3]["name"] == "Multicooker"
+    assert view["programs"][-1]["name"] == "Pilaf"
+    assert view["programs"][-3]["description"] == "Keeps the water at a chosen temperature for a chosen time"
+    assert view["programs"][len(PROGRAMS)]["description"] == "Keeps the water at a set temperature for a set time"
   finally:
     await client.close()
 
@@ -251,7 +270,7 @@ async def test_the_hold_follows_the_configured_sensor_line():
   await client.start_server()
   try:
     view = await (await client.get("/api/state")).json()
-    assert (view["programs"][-1]["temperature_min"], view["programs"][-1]["temperature_max"]) == (30, 85)
+    assert (view["programs"][-3]["temperature_min"], view["programs"][-3]["temperature_max"]) == (30, 85)
     for temperature, status in ((60, 200), (29, 400), (86, 400)):
       response = await client.post(
         "/api/command", json={"action": "hold", "temperature": temperature, "minutes": 90}, headers=origin(client.port),
@@ -566,3 +585,46 @@ async def test_the_page_signs_in(setup_panel, fake_xiaomi):
   assert (view["setup"]["phase"], view["setup"]["cookers"][0]["name"]) == ("saved", "Рисоварка")
   response = await panel.client.post("/api/setup", json={}, headers=panel.headers)
   assert (await response.json())["setup"]["phase"] == "saved"
+
+
+async def test_hold_recipes_from_the_page(panel):
+  headers, url = panel.headers, "/api/command"
+  band = panel.bridge.config.hold_band
+  response = await panel.client.post(url, json={"action": "start", "profile": "aspic"}, headers=headers)
+  body = await response.json()
+  assert (response.status, body["status"]) == (200, "ok")
+  assert panel.broker.to(panel.bridge.topics.result)[0]["program"] == "aspic"
+  assert panel.cooker.calls[0] == ("hold", band(96), 360)
+  response = await panel.client.post(
+    url, json={"action": "start", "profile": "multicooker", "temperature": 85, "minutes": 30}, headers=headers)
+  assert response.status == 200
+  assert panel.broker.to(panel.bridge.topics.result)[-1]["temperature"] == 85
+  assert [call for call in panel.cooker.calls if call[0] == "hold"] == [("hold", band(96), 360), ("hold", band(85), 30)]
+  # What a recipe does not take is refused here, before the bridge.
+  high = panel.bridge.config.water_targets[1]
+  for command in (
+    {"action": "start", "profile": "stewing", "temperature": 60},  # its temperature is the recipe's
+    {"action": "start", "profile": "stewing", "delay": 5},  # a hold is not started later
+    {"action": "start", "profile": "stewing", "auto_keep_warm": True},
+    {"action": "start", "profile": "multicooker", "temperature": high + 1},
+    {"action": "start", "profile": "multicooker", "minutes": 0},
+    {"action": "start", "profile": "stewing", "minutes": True},
+  ):
+    response = await panel.client.post(url, json=command, headers=headers)
+    assert (response.status, await response.json()) == (400, {"status": "invalid_command"}), command
+  assert len(panel.cooker.calls) == 4
+
+
+async def test_recipe_in_steps_from_the_page(panel):
+  headers, url = panel.headers, "/api/command"
+  response = await panel.client.post(url, json={"action": "start", "profile": "pilaf"}, headers=headers)
+  assert (response.status, (await response.json())["status"]) == (200, "ok")
+  assert panel.cooker.calls[0] == ("hold", panel.bridge.config.hold_band(96), 15)
+  # It takes nothing but its name.
+  for command in ({"action": "start", "profile": "pilaf", "minutes": 30},
+                  {"action": "start", "profile": "pilaf", "temperature": 90},
+                  {"action": "start", "profile": "pilaf", "delay": 5},
+                  {"action": "start", "profile": "pilaf", "auto_keep_warm": True}):
+    response = await panel.client.post(url, json=command, headers=headers)
+    assert (response.status, await response.json()) == (400, {"status": "invalid_command"}), command
+  assert len(panel.cooker.calls) == 2

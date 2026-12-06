@@ -206,3 +206,47 @@ async def test_guarded_start_missing_ack_sends_one_real_miio_command(monkeypatch
   finally:
     cooker.close()
     transport.close()
+
+
+class RecipeCooker(GuardCooker):
+  async def hold(self, target, minutes, *, retries=None):
+    self.sent_retries.append(retries)
+    self.calls.append(("hold", target, minutes))
+    self.value = CookerStatus.from_values(RUNNING)
+
+
+async def test_guarded_start_of_a_hold_recipe():
+  bridge, _, broker = setup_bridge()
+  cooker = bridge.cooker = RecipeCooker()
+  band = bridge.config.hold_band
+  result = await bridge.run_command(broker, json.dumps(command(profile="stewing")).encode())
+  assert result["ok"] is True
+  assert [call for call in cooker.calls if call[0] != "status"] == [("hold", band(95), 120)]
+  assert (result["temperature"], result["minutes"], cooker.sent_retries) == (95, 120, [0])
+  assert bridge.hold == {"temperature": 95, "minutes": 120}
+  # The time is the recipe's, and it keeps nothing warm: neither field is accepted.
+  for changes in ({"minutes": 60}, {"auto_keep_warm": False}):
+    cooker.calls.clear()
+    result = await bridge.run_command(broker, json.dumps(command(profile="stewing", **changes)).encode())
+    assert result["ok"] is False and cooker.calls == []
+
+
+async def test_guarded_start_of_a_recipe_in_steps():
+  from miocooker import service as module
+  original, module.CHAIN_PAUSE = module.CHAIN_PAUSE, 0
+  try:
+    bridge, _, broker = setup_bridge()
+    cooker = bridge.cooker = RecipeCooker()
+    band = bridge.config.hold_band
+    result = await bridge.run_command(broker, json.dumps(command(profile="pilaf")).encode())
+    assert result["ok"] is True and result["program"] == "pilaf"
+    assert [call for call in cooker.calls if call[0] != "status"] == [("hold", band(96), 15)]
+    # The step the cooker was given runs on; the next one starts from the poll, not retried.
+    assert cooker.sent_retries == [0]
+    cooker.value = CookerStatus.from_values(WAITING)
+    for mode in ("autokeepwarm", "cancel"):
+      cooker.calls.clear()
+      result = await bridge.run_command(broker, json.dumps(command("stop")).encode())
+      assert cooker.calls == [("stop",), ("status",)], result
+  finally:
+    module.CHAIN_PAUSE = original

@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
-from conftest import RUNNING, TOKEN, WAITING, make_bridge
+from conftest import HOLD_RUNNING, RUNNING, TOKEN, WAITING, make_bridge
 from miocooker import web as bridge_web
 from miocooker.alice.auth import REDIRECT_URI
 from miocooker.alice.config import AliceConfig
@@ -158,7 +158,12 @@ async def test_ten_programs_and_guarded_sous_vide(stack):
   assert [reheat["name"], sticky["name"]] == ["Разогрев риса", "Клейкий рис"]
   programs = next(c["parameters"]["modes"] for c in cooker["capabilities"] if c["type"] == MODE)
   assert not {"one", "two"} & {mode["value"] for mode in programs}
-  assert len(programs) == 10 and {"value": "vacuum"} in programs
+  # Every factory program and recipe but the two named devices; vacuum and the multicooker among them.
+  assert {mode["value"] for mode in programs} == {
+    "cereals", "milk_porridge", "baking", "express", "vacuum", "steam", "boiling", "baby_food", "macaroni",
+    "pasta", "pizza", "yogurt", "soup", "preheat", "stewing", "slow_cook", "aspic", "fowl", "sauce",
+    "cheesecake", "dessert", "multicooker", "bread", "pilaf"}
+  assert duration["name"] == "Время готовки"
 
   def action(device, kind, instance, value):
     return {"payload": {"devices": [{"id": device, "capabilities": [
@@ -202,3 +207,55 @@ async def test_single_stage_recipe(stack, recipe, minutes):
   assert len(commands) == 1
   packet = bytes.fromhex(commands[0]["params"][0])
   assert packet[:2].hex() == "0103" and packet[3:5] == bytes([0, minutes])
+
+
+@pytest.mark.parametrize("recipe,water,minutes", [("stewing", 95, 120), ("cheesecake", 90, 90)])
+async def test_hold_recipe(stack, recipe, water, minutes):
+  # A dish that is a hold starts with its own temperature and time, and reads back under its name.
+  from miocooker import profiles
+  body = start_body()
+  body["payload"]["devices"][0]["capabilities"][1]["state"]["value"] = recipe
+  stack.fake.outcomes["get_prop"] = [WAITING, RUNNING]
+  assert outcomes(await act(stack.client, recipe, body)) == [{"status": "DONE"}] * 2
+  commands = [r for r in stack.fake.requests if r["method"] == "set_start"]
+  band = stack.bridge.config.hold_band(water)
+  assert [r["params"] for r in commands] == [[profiles.hold_profile(stack.bridge.cooker.group, band, minutes)]]
+  await stack.bridge._publish_state(stack.broker, CookerStatus.from_values(HOLD_RUNNING))
+  query = await (await stack.client.post("/v1.0/user/devices/query", headers={"X-Request-Id": "q1"}, json={
+    "devices": [{"id": DEVICE_ID}]})).json()
+  assert [cap["state"]["value"] for cap in query["payload"]["devices"][0]["capabilities"]] == [True, recipe, water]
+
+
+async def test_multicooker_is_a_hold_with_the_cooks_temperature(stack):
+  from miocooker import profiles
+  data = await (await stack.client.get("/v1.0/user/devices")).json()
+  cooker, duration = data["payload"]["devices"][:2]
+
+  def action(device, kind, instance, value):
+    return {"payload": {"devices": [{"id": device, "capabilities": [
+      {"type": kind, "state": {"instance": instance, "value": value}}]}]}}
+
+  low, high = stack.bridge.config.water_targets
+  assert next(c for c in cooker["capabilities"] if c["type"] == "devices.capabilities.range")["parameters"]["range"] == {
+    "min": low, "max": high, "precision": 1}
+  assert outcomes(await act(stack.client, "m1", action(DEVICE_ID, MODE, "program", "multicooker"))) == [{"status": "DONE"}]
+  assert outcomes(await act(stack.client, "m2", action(DEVICE_ID, "devices.capabilities.range", "temperature", 80))) == [{"status": "DONE"}]
+  # Outside the range of the water is refused before anything is sent.
+  assert outcomes(await act(stack.client, "m2b", action(DEVICE_ID, "devices.capabilities.range", "temperature", high + 1)))[0]["error_code"] == "INVALID_VALUE"
+  assert outcomes(await act(stack.client, "m3", action(duration["id"], MODE, "program", "three"))) == [{"status": "DONE"}]
+  stack.fake.outcomes["get_prop"] = [WAITING, RUNNING]
+  assert outcomes(await act(stack.client, "m4", action(DEVICE_ID, ON, "on", True))) == [{"status": "DONE"}]
+  commands = [r for r in stack.fake.requests if r["method"] == "set_start"]
+  band = stack.bridge.config.hold_band(80)
+  assert [r["params"] for r in commands] == [[profiles.hold_profile(stack.bridge.cooker.group, band, 60)]]
+
+
+async def test_recipe_in_steps(stack):
+  body = start_body()
+  body["payload"]["devices"][0]["capabilities"][1]["state"]["value"] = "pilaf"
+  stack.fake.outcomes["get_prop"] = [WAITING, RUNNING]
+  assert outcomes(await act(stack.client, "pilaf", body)) == [{"status": "DONE"}] * 2
+  commands = [r for r in stack.fake.requests if r["method"] == "set_start"]
+  from miocooker import profiles
+  band = stack.bridge.config.hold_band(96)
+  assert [r["params"] for r in commands] == [[profiles.hold_profile(stack.bridge.cooker.group, band, 15)]]
