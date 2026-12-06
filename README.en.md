@@ -85,7 +85,7 @@ Entity names follow the `language` setting. A start button begins the program at
 The gateway serves one page with the cooker's state and its programs: **http://127.0.0.1:8098** on the machine running the container. The page refreshes itself every three seconds and fits a phone.
 
 - The **dial** shows what matters: the bottom temperature while the cooker waits, the time left while it cooks, how long it has kept warm. The colour of the coil is the heat: copper at rest, orange while cooking, gold while keeping warm, a grey dotted line when the cooker does not answer.
-- The **program** is chosen from one list. **Duration** shows the program's time; where the cooker lets it be changed (Congee, Cake, Yoghurt, Cooking, Keep warm and Reheat rice), the field takes a value within the program's range. The programs the cooker can schedule have one more field, **Start in**: the minutes until the start, empty for now; the time the dish is ready is shown under it. The programs that can end in keep-warm have one more field, **After cooking**: keep warm or do not keep warm. It is one saved setting of the gateway, not a parameter of a single start; see [Auto keep warm](#auto-keep-warm). One **Start** button begins what is chosen; **Stop** stops at once.
+- The **program** is chosen from one list. **Duration** shows the program's time; where the cooker lets it be changed (Congee, Cake, Yoghurt, Soup, Keep warm and Reheat rice), the field takes a value within the program's range. The programs the cooker can schedule have one more field, **Start in**: the minutes until the start, empty for now; the time the dish is ready is shown under it. The programs that can end in keep-warm have one more field, **After cooking**: keep warm or do not keep warm. It is one saved setting of the gateway, not a parameter of a single start; see [Auto keep warm](#auto-keep-warm). One **Start** button begins what is chosen; **Stop** stops at once.
 - **Sous-vide** is the last item of the same list: the cooker keeps the water at a set temperature for a set time. Besides the duration it has a **Temperature** field. While the hold runs, the line under the dial names the target and the bottom temperature; see [Sous-vide](#sous-vide).
 - Only the built-in programs start from the page. Raw profiles and arbitrary miIO commands stay with MQTT and the command line.
 - The language of the page and the program names follow `language` and match what Home Assistant shows.
@@ -223,7 +223,7 @@ The ids are the same for every model. Quick rice exists on `press1/press2` only.
 | `cake` | Cake | baking, 40–60 minutes |
 | `yoghurt` | Yoghurt | 6–12 hours |
 | `refan` | Reheat rice | 90 °C, 25–35 minutes |
-| `cooking` | Cooking | 100 °C, steaming included, 10–60 minutes |
+| `cooking` | Soup | 100 °C, steaming included, 10–60 minutes |
 | `sweet_rice` | Glutinous rice | 70 minutes (75 on `press1/press2`) |
 | `quick_rice` | Express rice | 30 minutes |
 
@@ -247,7 +247,7 @@ The cooker can end both rice programs, congee, cooking, glutinous rice and rehea
 
 **In Home Assistant** it is the Auto keep warm switch. **On the command line** it is flags for one start: `miocooker start kuaizhu --no-auto-keep-warm` or `--auto-keep-warm`; without a flag the saved setting applies.
 
-**What changes.** The factory profiles carry the choice already: keep-warm is on for Rice, Quick rice (`kuaizhu`), Congee and Glutinous rice, and off for Reheat rice and Cooking. miocooker used to send the profiles as they are, so the last two programs stopped. Now, as in Mi Home, the setting is on by default: reheated rice and cooking end in keep-warm too, until it is switched off. So with the default setting the cooker does not cool down by itself after these programs: the dish may be kept warm for up to a day.
+**What changes.** The factory profiles carry the choice already: keep-warm is on for Rice, Quick rice (`kuaizhu`), Congee and Glutinous rice, and off for Reheat rice and Soup. miocooker used to send the profiles as they are, so the last two programs stopped. Now, as in Mi Home, the setting is on by default: reheated rice and cooking end in keep-warm too, until it is switched off. So with the default setting the cooker does not cool down by itself after these programs: the dish may be kept warm for up to a day.
 
 **How it works.** Two bits of the profile header are responsible. Byte 2 says whether the program may end in keep-warm at all: the Mi Home app reads it to decide whether to show its switch, and so does the gateway. Byte 10 says whether keep-warm is on in this profile: the app sets or clears it, and the gateway does the same before sending, computing the checksum again. The choice combines with another duration and with a delayed start. **The cooker remembers the choice of its rice programs.** For Rice, Quick rice (`kuaizhu`), Congee and the favorite recipe the Mi Home app takes the state of its switch from the cooker's memory, and the cooker writes there what the program was cooked with, a start through miocooker included. So for these programs the switch in Mi Home shows what miocooker went by at the last start. For the other programs Mi Home keeps the choice of its own.
 

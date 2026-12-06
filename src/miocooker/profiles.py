@@ -52,7 +52,7 @@ PROGRAMS = {
                      "6-12 hours for yogurt fermentation", "Сквашивание йогурта, 6–12 часов"),
   "refan": Program("refan", "0102", "Refan", "Разогрев риса",
                    "Cooking rice at 90 degrees", "Разогрев готового риса при 90 °C"),
-  "cooking": Program("cooking", "0103", "Cooking", "Варка",
+  "cooking": Program("cooking", "0103", "Soup", "Суп",
                      "Steaming at 100 degrees", "Варка и приготовление на пару при 100 °C"),
   "sweet_rice": Program("sweet_rice", "0104", "Sweet rice", "Клейкий рис",
                         "70 minutes cooking to preserve taste of the food",
