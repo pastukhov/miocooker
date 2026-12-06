@@ -11,12 +11,12 @@
   const english = (one, many) => (number) => (number === 1 ? one : many);
   const TEXT = {
     ru: {
-      left: "до готовности", startIn: "до старта", keeping: "на подогреве", bottom: "температура дна",
+      left: "до готовности", startIn: "до старта", keeping: "на подогреве",
       noData: "Нет данных", away: "Не отвечает", online: "На связи", connecting: "Подключение…",
       noBridge: "Шлюз не отвечает", control: "Управление", program: "Программа", duration: "Длительность",
       temperature: "Температура",
       choose: "Выберите программу", unit: "мин", start: "Запустить", stop: "Остановить",
-      since: "с", degrees: "°C", target: "цель", bottom: "дно",
+      since: "с", degrees: "°C", target: "цель",
       delay: "Начать через", ready: (time, tomorrow) => tomorrow ? `готово завтра к ${time}` : `готово к ${time}`,
       later: (length) => `старт через ${length}`,
       day: "вместе с программой дольше суток: уменьшите задержку",
@@ -48,12 +48,12 @@
       retry: "Повторить",
     },
     en: {
-      left: "left to cook", startIn: "until start", keeping: "keeping warm", bottom: "bottom temperature",
+      left: "left to cook", startIn: "until start", keeping: "keeping warm",
       noData: "No data yet", away: "Not answering", online: "Connected", connecting: "Connecting…",
       noBridge: "Gateway not answering", control: "Controls", program: "Program", duration: "Duration",
       temperature: "Temperature",
       choose: "Choose a program", unit: "min", start: "Start", stop: "Stop",
-      since: "since", degrees: "°C", target: "target", bottom: "bottom",
+      since: "since", degrees: "°C", target: "target",
       delay: "Start in", ready: (time, tomorrow) => tomorrow ? `ready tomorrow at ${time}` : `ready at ${time}`,
       later: (length) => `starts in ${length}`,
       day: "longer than a day with the program: a shorter delay",
@@ -284,11 +284,9 @@
       // A hold has no stages of its own; the one the cooker reports belongs to its yoghurt program.
       // A wait for a scheduled start has none either: the cooker repeats its first stage then.
       if (cooking && state.mode !== "precook" && state.stage_label && !holding) details.push(state.stage_label);
-      if (holding && Number.isInteger(view.hold_running.temperature)) {
-        // The bottom sensor reads below the water it keeps, so the two are named apart.
-        details.push(`${t.target} ${view.hold_running.temperature} ${t.degrees}`);
-        if (Number.isInteger(state.temperature)) details.push(`${t.bottom} ${state.temperature} ${t.degrees}`);
-      } else if (busyCooker && Number.isInteger(state.temperature)) details.push(`${state.temperature} ${t.degrees}`);
+      // In a hold the bottom sensor reads below the water it keeps: the target is named, the reading follows as it is.
+      if (holding && Number.isInteger(view.hold_running.temperature)) details.push(`${t.target} ${view.hold_running.temperature} ${t.degrees}`);
+      if (busyCooker && Number.isInteger(state.temperature)) details.push(`${state.temperature} ${t.degrees}`);
       if (state.mode === "precook" && state.ready_time) {
         // The ready time the cooker was given, written as the dial writes times; a dish ready
         // after midnight is tomorrow's, counted as for the note under the delay.
