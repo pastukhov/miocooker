@@ -349,6 +349,8 @@ scrape_configs:
         target_label: service
 ```
 
+A ready Grafana dashboard is [deploy/grafana-dashboard.json](deploy/grafana-dashboard.json): what the cooker does now, the cooking of the period, polls and commands, Yandex's requests, the memory of the services. In Grafana: Dashboards → New → Import, upload the file.
+
 ## Configuration
 
 Environment variables override the TOML file and are read from `local/endpoints.env`. Recreate the container after editing them.

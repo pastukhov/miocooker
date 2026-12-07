@@ -385,6 +385,8 @@ scrape_configs:
         target_label: service
 ```
 
+Готовый дашборд для Grafana — [deploy/grafana-dashboard.json](deploy/grafana-dashboard.json): что с мультиваркой сейчас, приготовления за период, опросы и команды, обращения Яндекса, память сервисов. В Grafana: Dashboards → New → Import, загрузите файл.
+
 ## Конфигурация
 
 Переменные окружения имеют приоритет над TOML и читаются из `local/endpoints.env`. После правок пересоздайте контейнер.
