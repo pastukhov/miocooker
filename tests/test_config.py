@@ -128,6 +128,20 @@ def test_environment_overrides(tmp_path, monkeypatch):
     load_config(write(tmp_path, VALID))
 
 
+def test_the_page_of_a_container_listens_on_every_address(tmp_path, monkeypatch):
+  # Compose publishes the container's port; the page listens on all of the container's own
+  # addresses, whatever address the configuration names, and the port is web.port.
+  body = VALID.replace("[mqtt]", '[web]\nhost = "192.0.2.1"\nport = 81\n[mqtt]')
+  config = load_config(write(tmp_path, body))
+  assert (config.web_host, config.web_port) == ("192.0.2.1", 81)
+  monkeypatch.setenv("MIOCOOKER_WEB_HOST", "0.0.0.0")
+  config = load_config(write(tmp_path, body))
+  assert (config.web_host, config.web_port) == ("0.0.0.0", 81)
+  monkeypatch.setenv("MIOCOOKER_WEB_HOST", "cooker.local")
+  with pytest.raises(ValueError, match="web.host must be an IP address"):
+    load_config(write(tmp_path, body))
+
+
 @pytest.mark.parametrize("replacement", [
   ('token = "' + TOKEN + '"', "token = \"abc\""),
   ('ip = "192.0.2.10"', 'ip = "cooker.local"'),
@@ -331,8 +345,8 @@ def test_example_configuration(tmp_path):
     tmp_path / "login.json", tmp_path / "devices.json",
   )
   assert (config.mqtt_host, config.mqtt_port) == ("192.168.0.2", 1883)
-  # The page is on, for this machine only.
-  assert (config.web_enabled, config.web_host, config.web_port) == (True, "127.0.0.1", 8098)
+  # The page is on, on every address: under Compose the published port decides who reaches it.
+  assert (config.web_enabled, config.web_host, config.web_port) == (True, "0.0.0.0", 8098)
   # With the token lines uncommented it names the cooker directly.
   manual = "".join(
     line[2:] if line.startswith(("# ip = ", "# token = ")) else line for line in example.splitlines(keepends=True)
@@ -342,8 +356,9 @@ def test_example_configuration(tmp_path):
 
 
 def test_web_settings(tmp_path):
+  # Every address by default: a container is reached through the port published for it.
   config = load_config(write(tmp_path, VALID))
-  assert (config.web_enabled, config.web_host, config.web_port) == (True, "127.0.0.1", 8098)
+  assert (config.web_enabled, config.web_host, config.web_port) == (True, "0.0.0.0", 8098)
   config = load_config(write(tmp_path, VALID.replace("[mqtt]", '[web]\nhost = "0.0.0.0"\nport = 80\n[mqtt]')))
   assert (config.web_enabled, config.web_host, config.web_port) == (True, "0.0.0.0", 80)
   config = load_config(write(tmp_path, VALID.replace("[mqtt]", '[web]\nhost = "::"\nenabled = false\n[mqtt]')))

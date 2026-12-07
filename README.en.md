@@ -19,8 +19,8 @@ See the [setup guide, limitations and simulated-device tests](docs/alice.md)
 Run the gateway and adapter in the same Compose project with
 `docker compose up -d --build`, after preparing `local-alice/` and credentials
 as described in the [Compose setup](docs/alice.md#4-docker-compose) (Russian).
-Keenetic/KeenDNS terminates HTTPS; the adapter binds the server LAN IP while
-the gateway API stays on loopback.
+Keenetic/KeenDNS terminates HTTPS; both services' ports are published on every
+address of the server, and only the adapter's is reached through KeenDNS.
 
 ## First start
 
@@ -95,9 +95,9 @@ A command from the page takes the same road as one from `cooker/command`: in tur
 
 **Setup without a token.** While the gateway has neither the address nor the token of the cooker — on the first start, or when the cooker was off during the sign-in — the page shows the setup instead of the controls: a QR code to sign in to Xiaomi Home, then the outcome of the search for the cooker and a button to try again. Commands are not accepted in this mode, and the gateway does not connect to MQTT.
 
-By default the page is reachable from that machine only. To open it from a phone, set `host` in `[web]` to this computer's address on the home network, or to `0.0.0.0`, and open it by its IP address: names are refused as a protection against DNS rebinding. The page has neither a password nor encryption: anyone who reaches the port can start a program, and while no cooker is configured can sign the gateway in to their own Xiaomi account and bind it to their own cooker; so keep the port inside your home network. `enabled = false` switches the page off.
+Under Compose the page is published on every address of the machine, so from a phone it is opened by the machine's IP address: names are refused as a protection against DNS rebinding. The page has neither a password nor encryption: anyone who reaches the port can start a program, and while no cooker is configured can sign the gateway in to their own Xiaomi account and bind it to their own cooker; so keep the port inside your home network. `enabled = false` switches the page off. Without Compose the page listens on every address as well; `host` in `[web]` names one.
 
-The HTTP API is what the page uses: `GET /api/state` returns the state and the programs, `GET /api/recipes` the dish of each program in its amounts for the bowl, `POST /api/command` takes the body of a command as for `cooker/command`. In the setup `GET /api/state` also carries a `setup` field (the phase, the cookers of the account without tokens, the text of an error), `GET /api/setup/code` is the PNG of the code and `POST /api/setup` with the body `{}` asks for another round; the two routes do not exist otherwise.
+The HTTP API is what the page uses: `GET /api/state` returns the state and the programs, `GET /api/recipes` the dish of each program in its amounts for the bowl, `GET /metrics` the gateway's numbers (see [«Metrics»](#metrics)), `POST /api/command` takes the body of a command as for `cooker/command`. In the setup `GET /api/state` also carries a `setup` field (the phase, the cookers of the account without tokens, the text of an error), `GET /api/setup/code` is the PNG of the code and `POST /api/setup` with the body `{}` asks for another round; the two routes do not exist otherwise.
 
 ## MQTT
 
@@ -272,6 +272,83 @@ The cooker keeps the water at a set temperature for a set time and stops by itse
 
 **Not verified:** the water temperature of a start from cold water, never measured with a thermometer (only the look of the egg above speaks of it), and other models. The sensor correction was measured on one cooker, with a little more than half a pot of water, the lid closed and the water from 61 to 77 °C: outside that interval the line is extrapolated, and it most likely depends on the amount of water and on the room temperature, which was not tried. `press1/press2` keep another packet layout, so they are not offered Sous-vide; the other `normal*` models have the same Yoghurt packet and the hold should work there, but it was not tried on the device. Like any program, sous-vide heats the appliance, here for hours: never start it without water.
 
+## Metrics
+
+The gateway and the Alice adapter tell what happens to them in Prometheus' format — `GET /metrics`, with no new dependency. Label values come from fixed sets in the code: a request id, a token or a request's own path never becomes a metric. The counters start again whenever a service does.
+
+- **The gateway** — on the page's port: `http://<address>:8098/metrics`. With the page switched off in `[web]`, the gateway has no metrics either.
+- **The Alice adapter** — on its own port, to whoever knows the token: `MIOCOOKER_ALICE_METRICS_TOKEN` in `local-alice/alice.env` (`[metrics]` in `alice.toml` names the variable). Without the token there is no route; with another token the answer is the one of a path that does not exist. It is so because that port is published to the internet through a reverse proxy and the container has one port: with a second one, discovery by labels yields spare targets.
+
+**Cooking**
+
+| Metric | What it tells |
+| --- | --- |
+| `miocooker_state` | The cooker now: 0 idle, 1 a scheduled start, 2 cooking, 3 keeping the dish warm. |
+| `miocooker_cooker_reachable` | 1 while the cooker answers; 0 after three polls without an answer in a row. |
+| `miocooker_temperature_celsius`, `miocooker_target_temperature_celsius` | The temperature the page shows, and the water temperature of a hold that runs. |
+| `miocooker_remaining_minutes`, `miocooker_keep_warm_minutes` | Minutes left to cook; minutes the dish has been kept warm. |
+| `miocooker_program_info` | The label `program`: the id of the program, while the cooker shows one. |
+| `miocooker_programs_started_total` | Starts through the gateway: `program` and `source` — `page`, `mqtt` or `alice`. |
+| `miocooker_program_ends_total` | Ends of cooking by program: `completed` (to its end or into keep-warm) and `cancelled`. |
+| `miocooker_cooking_seconds_total` | How many seconds each program cooked. |
+| `miocooker_recipe_steps_started_total` | The steps of the recipes in steps that the gateway started itself: `recipe` and the number `step`. |
+| `miocooker_alice_device_online` | 1 when the adapter last found the cooker online for Yandex. |
+| `miocooker_alice_actions_total` | Commands from Yandex: `action` (`on`, `off`, `program`, `temperature`, `duration`, `recipe`) and `result` — `done` or the error code Yandex got. |
+| `miocooker_alice_queries_total` | Asks for the cooker's state from Yandex, and how each was answered. |
+| `miocooker_alice_discoveries_total`, `miocooker_alice_notifications_total` | Lists of devices asked for and changes reported: `kind` (`state`, `discovery`) and `result` (`accepted`, `deferred`, `suspended`). |
+| `miocooker_alice_selected_program_info` | The programme chosen by voice and waiting to be started, while the choice lasts. |
+| `miocooker_alice_uncertain_command` | 1 after a start the gateway did not confirm: while it stands, Yandex cannot start the cooker. |
+| `miocooker_alice_allow_start` | The value of the `allow_start` setting. |
+
+**The services themselves**
+
+| Metric | What it tells |
+| --- | --- |
+| `miocooker_polls_total`, `miocooker_poll_duration_seconds` | Asks of the cooker's state: `ok` or the kind of error, and how long they took. |
+| `miocooker_miio_retries_total`, `miocooker_info_requests_total` | Requests to the cooker sent again, and the asks for its model and versions. |
+| `miocooker_last_poll_timestamp_seconds` | When the cooker last answered. |
+| `miocooker_commands_total`, `miocooker_command_duration_seconds`, `miocooker_commands_dropped_total`, `miocooker_command_queue` | Commands: action, source and result; how long they took; which were lost in the MQTT queue, and how many wait. |
+| `miocooker_mqtt_connected`, `miocooker_mqtt_disconnections_total`, `miocooker_mqtt_publications_total` | The broker connection: its state, the drops, and the messages by topic (`ok` or `failed`). |
+| `miocooker_http_requests_total`, `miocooker_http_request_duration_seconds` | Requests of the page and its API: `method`, `route` (the path as the code names it, or `other`) and `status`. |
+| `miocooker_alice_gateway_requests_total`, `miocooker_alice_gateway_request_duration_seconds`, `miocooker_alice_gateway_last_success_timestamp_seconds` | The adapter's calls to the gateway's API: `/api/state` or `/api/command`, the result, and when the gateway last answered. |
+| `miocooker_alice_linked` | 1 while the Yandex account is linked. |
+| `miocooker_alice_http_requests_total`, `miocooker_alice_http_request_duration_seconds` | Requests to the adapter: `method`, `route` and `status`. |
+| `miocooker_alice_oauth_tokens_total`, `miocooker_alice_logins_total` | Asks for tokens (`grant`, `issued` or the refusal) and the owner's sign-ins on the linking page. |
+| `miocooker_alice_notifications_pending`, `miocooker_alice_callback_blocked`, `miocooker_alice_journal_rows` | Reports waiting for Yandex to take them; 1 when Yandex refused them for good; the rows of the adapter's command journal. |
+| `miocooker_build_info`, `process_start_time_seconds`, `process_resident_memory_bytes` | The versions (`component` is `gateway` or `alice`), when the process started and its memory. |
+
+**Labels of the image and service discovery.** The image carries the `org.opencontainers.image.*` labels (title, description, source, license) and `prometheus.io/scrape="true"`, `prometheus.io/path="/metrics"`, `prometheus.io/scheme="http"`, `prometheus.io/port`, which Docker container discovery looks for (`docker_sd_configs` of Prometheus and vmagent). The two services serve `/metrics` on different ports, so the page's port is written in the `Dockerfile` and the `alice` service in `docker-compose.yml` is labelled with its own. With another `web.port` than the default, change the port in the `miocooker` service's `ports` and the label with it.
+
+The containers run in the project's Docker network, and their ports are published on every address of the machine. Discovery sees the container's address inside that network, which changes whenever the container is recreated and cannot be reached from another machine, so the job takes the machine's own address, written into the job, and the port from the label. A port published on every address comes twice to discovery (IPv4 and IPv6); the IPv4 one is taken. The job sends the adapter's token with every request; the gateway ignores that header:
+
+```yaml
+scrape_configs:
+  - job_name: miocooker
+    authorization:
+      type: Bearer
+      credentials: "<the token from MIOCOOKER_ALICE_METRICS_TOKEN>"
+    docker_sd_configs:
+      - host: unix:///var/run/docker.sock
+        match_first_network: false
+        filters:
+          - name: label
+            values: ["prometheus.io/scrape=true"]
+    relabel_configs:
+      - action: keep  # a port published on every address of the machine; IPv4, its IPv6 twin is not needed
+        source_labels: [__meta_docker_port_public_ip]
+        regex: 0\.0\.0\.0
+      - source_labels: [__meta_docker_container_label_prometheus_io_port]
+        regex: ([0-9]+)
+        target_label: __address__
+        replacement: "192.168.203.10:$1"  # this machine
+      - source_labels: [__meta_docker_container_label_prometheus_io_path]
+        regex: (/.+)
+        target_label: __metrics_path__
+      - source_labels: [__meta_docker_container_label_com_docker_compose_service]
+        regex: (.+)
+        target_label: service
+```
+
 ## Configuration
 
 Environment variables override the TOML file and are read from `local/endpoints.env`. Recreate the container after editing them.
@@ -281,6 +358,7 @@ Environment variables override the TOML file and are read from `local/endpoints.
 | `MIOCOOKER_COOKER_IP`, `MIOCOOKER_COOKER_TOKEN` | Cooker address and token instead of `[cooker]`. |
 | `MIOCOOKER_MQTT_HOST`, `MIOCOOKER_MQTT_PORT`, `MIOCOOKER_MQTT_TLS` | Broker address, port and TLS (`true` or `false`). |
 | `MIOCOOKER_MQTT_USERNAME`, `MIOCOOKER_MQTT_PASSWORD` | Broker authentication. |
+| `MIOCOOKER_WEB_HOST` | Address of the page instead of `[web] host`: `docker-compose.yml` sets it, so that the container listens on all of its own addresses even when the configuration names an address of the machine. |
 
 The TOML settings are described in [config.example.toml](config.example.toml): `name`, `language` (`ru` or `en`), poll intervals, `allow_raw`, `settings_file`, `[xiaomi]`, `[cooker]` (`sensor_slope` and `sensor_intercept` for sous-vide among its settings, and `bowl_litres`, the volume of the bowl the recipes count for), `[mqtt]`, `[web]`.
 
@@ -292,14 +370,14 @@ The TOML settings are described in [config.example.toml](config.example.toml): `
 
 ## Limitations
 
-- The cooker and the gateway must share an L2 segment: miIO uses UDP port 54321, hence `network_mode: host` in compose.
-- After the sign-in the model and MAC come from `devices.json`. With a token set by hand the gateway takes the MAC from the cooker's reply or from the ARP table. When the cooker is offline at startup the gateway exits with an error and is restarted, so setting the MAC is the safer choice.
+- The cooker and the gateway must share an L2 segment: miIO uses UDP port 54321. The gateway and the adapter reach the cooker's address from an ordinary Docker network, but the search for devices is a broadcast on the network, which does not leave a container's network. So the one-off `tools` service runs in the host's own network: `docker compose run --rm tools discover` lists the devices on the network, and `docker compose run --rm tools login` finds the cooker even when the cloud names a stale address. The sign-in from the page checks the cooker at the cloud's address only; when that fails, sign in with that command.
+- After the sign-in the model and MAC come from `devices.json`. With a token set by hand the gateway takes the MAC from the cooker's reply or from the host's ARP table, which exists only outside Docker. When the cooker is offline at startup the gateway exits with an error and is restarted; in a container without `mac` the Home Assistant device is named by the address. So setting the MAC is the safer choice.
 - `local/login.json` and `local/devices.json` hold the tokens of the account and of the cookers. The `local/` directory is excluded from Git; do not copy these files anywhere others can read them.
 - The QR sign-in is the only step that needs the internet and the Xiaomi cloud. A repeated sign-in, from the command line or from the page, reuses the saved `login.json` while Xiaomi accepts it and shows a QR code again otherwise.
 - Commands on `cooker/command` run without confirmation. Allow publishing to that topic only to trusted clients through the broker's ACL.
-- The web page is protected only by listening on `127.0.0.1`. With `host = "0.0.0.0"` anyone who reaches the port can start a program: the page has no password and no encryption. While no cooker is configured, the same person can sign the gateway in to their own Xiaomi account from the page.
+- The web page has no password and no encryption, and under Compose its port is published on every address of the machine: anyone who reaches the port can start a program, and while no cooker is configured can sign the gateway in to their own Xiaomi account from the page. Keep the port inside the home network. Without Compose the page listens on every address by default too; `host = "127.0.0.1"` in `[web]` keeps it on this machine.
 - The gateway starts again once the page has found the cooker, so it needs a restart policy: `restart: unless-stopped` in Compose (already in `docker-compose.yml`) or `Restart=always` in a systemd unit.
-- A busy cooker often does not answer `miio.info`. The gateway copes: the model comes from the configuration, the MAC from the configuration or the ARP table, and `miio.info` is retried every 10 minutes until it succeeds.
+- A busy cooker often does not answer `miio.info`. The gateway copes: the model comes from the configuration, the MAC from the configuration, the cooker's reply or the host's ARP table, and `miio.info` is retried every 10 minutes until it succeeds.
 - The temperature is the reading of the bottom sensor as the cooker reports it with its state. Yoghurt and sous-vide record none of it into the history, so `temp-history` is empty during a sous-vide: read `temperature` in the state instead.
 - Custom temperature curves are not supported; a profile taken from the app can be sent as `profile_hex`, [sous-vide](#sous-vide) keeps a constant temperature, a start can be [put off](#delayed-start), and keep-warm after a program can be [left on or taken off](#auto-keep-warm). The duration of a factory program is changed the way Mi Home changes it: two time bytes in the header are rewritten and the checksum is computed again. For sous-vide this is verified on the device (three minutes, stopped by itself); for factory programs it is not: start a program with another duration and compare the time on the display. The choice of keep-warm after a program is verified on `chunmi.cooker.normal2`, not on other models. The checksum is now always computed again before sending: two factory profiles (`refan`, `sweet_rice`) carry a wrong one in the source data.
 - The gateway cannot tell whether the lid is open or whether there is food inside. Starting a program heats the appliance.

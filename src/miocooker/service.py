@@ -8,7 +8,7 @@ import logging
 from datetime import datetime
 from time import monotonic, time
 
-from . import labels, profiles, settings
+from . import labels, metrics, profiles, settings
 from .config import Config, Topics
 from .cooker import Cooker, CookerStatus
 from .home_assistant import discovery
@@ -65,6 +65,9 @@ class Bridge:
     self._recipe_remaining = None
     self._chain = None  # the recipe in steps that runs: its id and the step the cooker was given
     self.settings = settings.load(config.settings_path)
+    self.metrics = metrics.Gateway()
+    if cooker is not None:
+      cooker.client.retried = self.metrics.retries.add  # the miIO client's requests sent again
 
   @property
   def state(self) -> dict | None:
@@ -126,6 +129,7 @@ class Bridge:
       self._hold = {"temperature": water, "minutes": minutes}
     self._chain = {"id": recipe, "step": index}
     self._began(recipe)
+    self.metrics.steps.add(recipe=recipe, step=index + 1)
 
   async def _start_chain(self, recipe: str, *, retries: int | None = None) -> None:
     if not profiles.holds(profiles.group_for_model(self.cooker.model)):
@@ -205,6 +209,7 @@ class Bridge:
       if self._chain is not None:
         payload["step"] = [self._chain["step"] + 1, len(profiles.CHAIN_RECIPES[self._chain["id"]])]
     payload["auto_keep_warm"] = self.auto_keep_warm
+    self.metrics.cooked(self._latest, payload)
     self._latest = payload
     if changed(self._previous, payload):
       await broker.publish(self.topics.state, payload, retain=True)
@@ -235,10 +240,12 @@ class Bridge:
     """One short attempt; cookers often skip `miio.info` while busy."""
     self._info_tried = monotonic()
     try:
-      return await self.cooker.info(timeout=min(3.0, self.config.request_timeout))
+      info = await self.cooker.info(timeout=min(3.0, self.config.request_timeout))
     except (MiioError, OSError, ValueError) as error:
       LOG.info("Cooker info unavailable (%s); using the configured model and address", type(error).__name__)
-      return {}
+      info = {}
+    self.metrics.info.add(result="ok" if info else "failed")
+    return info
 
   def _discovery_message(self):
     if not self.config.home_assistant:
@@ -271,7 +278,9 @@ class Bridge:
   async def _identify(self) -> str:
     """Name the device by MAC so it keeps its identity across address changes.
 
-    The address comes from `miio.info`, the configuration or the ARP table.
+    The MAC comes from `miio.info`, the configuration or the ARP table. A
+    container has an ARP table of its own, so there the first two are all
+    there is: without them the address names the device.
     """
     self._info = await self._read_info()
     mac = normalize_mac(self._info.get("mac")) or self.config.cooker_mac
@@ -299,7 +308,7 @@ class Bridge:
       return await self._setup()
     self._device_id = await self._identify()
     self._discovery = self._discovery_message()
-    broker = Broker(self.config, self.topics, self._discovery)
+    broker = Broker(self.config, self.topics, self._discovery, metrics=self.metrics)
     await broker.start()
     try:
       await broker.wait_ready()
@@ -340,7 +349,10 @@ class Bridge:
     while True:
       interval = self.config.poll_interval
       try:
+        began = monotonic()
         status = await self.cooker.status()
+        self.metrics.polls.add(result="ok")
+        self.metrics.poll_duration.observe(monotonic() - began)
         failures = 0
         await self._set_reachable(broker, True)
         await self._publish_state(broker, status)
@@ -348,6 +360,8 @@ class Bridge:
         interval = self._interval(status)
       except (MiioError, OSError, ValueError) as error:
         failures += 1
+        self.metrics.polls.add(result=type(error).__name__)
+        self.metrics.poll_duration.observe(monotonic() - began)
         LOG.warning("Cooker poll failed (%s): %s", type(error).__name__, error)
         if failures >= FAILURES_BEFORE_OFFLINE:
           try:
@@ -363,23 +377,35 @@ class Bridge:
       received, payload = await broker.commands.get()
       if monotonic() - received > COMMAND_MAX_AGE:
         LOG.warning("Dropping a command that waited too long in the queue")
+        self.metrics.dropped.add(reason="stale")
         continue
       await self.run_command(broker, payload)
 
-  async def run_command(self, broker: Broker, payload: bytes) -> dict:
-    """Run one command to its result and publish it; MQTT and the web take turns."""
+  async def run_command(self, broker: Broker, payload: bytes, *, source: str = "mqtt") -> dict:
+    """Run one command to its result and publish it; MQTT and the web take turns.
+
+    `source` says who asked: the page or MQTT. A guarded command is Alice's,
+    whichever way it came.
+    """
     try:
       command = json.loads(payload)
     except (ValueError, RecursionError):
       command = None  # The existing command parser returns the normal error.
-    if isinstance(command, dict) and "guard" in command:
-      return await self._run_guarded(broker, command)
-    async with self._turn:
-      result = await self._execute(broker, payload)
-    try:
-      await broker.publish(self.topics.result, result)
-    except PublishError as error:
-      LOG.warning("%s", error)
+    guarded = isinstance(command, dict) and "guard" in command
+    began = monotonic()
+    if guarded:
+      source = "alice"
+      result = await self._run_guarded(broker, command)
+    else:
+      async with self._turn:
+        result = await self._execute(broker, payload)
+      try:
+        await broker.publish(self.topics.result, result)
+      except PublishError as error:
+        LOG.warning("%s", error)
+    # A hold recipe started the guarded way names itself only in the command.
+    program = command.get("profile") if guarded and isinstance(command, dict) else None
+    self.metrics.commanded(result.get("action"), source, result, monotonic() - began, program)
     return result
 
   async def _run_guarded(self, broker: Broker, command: dict) -> dict:

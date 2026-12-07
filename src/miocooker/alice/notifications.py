@@ -88,7 +88,7 @@ class Notifier:
     self, session: aiohttp.ClientSession, *, skill_id: str, token: str, user_id: str,
     get_snapshot: Callable[[], Awaitable[tuple[dict, dict]]],
     is_linked: Callable[[], bool], generation: Callable[[], int],
-    interval: float = 2., base_url: str = "https://dialogs.yandex.net",
+    interval: float = 2., base_url: str = "https://dialogs.yandex.net", metrics=None,
   ):
     if not isinstance(skill_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", skill_id):
       raise ValueError("Invalid Yandex skill ID")
@@ -112,6 +112,12 @@ class Notifier:
     self._retry_at = 0.
     self._failures = 0
     self._last_ts = 0.
+    self.metrics = metrics
+
+  @property
+  def backlog(self) -> tuple[int, bool]:
+    """The reports waiting to be accepted, and whether they are stopped for good."""
+    return len(self._pending), self._blocked
 
   async def run(self) -> None:
     while True:
@@ -200,6 +206,7 @@ class Notifier:
     self._retry_at = monotonic() + delay
 
   async def _send(self, kind: str, body: dict) -> bool:
+    outcome = "deferred"  # a send cut short before an answer counts as one to try again
     try:
       async with self.session.post(
         f"{self.base_url}/api/v1/skills/{self.skill_id}/callback/{kind}",
@@ -219,6 +226,7 @@ class Notifier:
         if response.status == 202:
           LOG.info("Yandex callback %s accepted request_id=%s", kind, request_id)
           self._retry_at, self._failures = 0., 0
+          outcome = "accepted"
           return True
         if response.status == 429 or response.status >= 500:
           self._retry(response.headers.get("Retry-After"))
@@ -227,6 +235,7 @@ class Notifier:
           return False
         self._blocked = True
         self._pending.clear()
+        outcome = "suspended"
         LOG.error("Yandex callback %s suspended until relink or restart: HTTP %s request_id=%s",
                   kind, response.status, request_id)
         return False
@@ -234,3 +243,6 @@ class Notifier:
       self._retry()
       LOG.warning("Yandex callback %s deferred (%s)", kind, type(error).__name__)
       return False
+    finally:
+      if self.metrics is not None:
+        self.metrics.notifications.add(kind=kind, result=outcome)

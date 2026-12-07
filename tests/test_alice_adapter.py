@@ -1,9 +1,11 @@
 # SPDX-FileCopyrightText: 2026 Artem Pastukhov
 # SPDX-License-Identifier: GPL-3.0-only
 import asyncio
+import socket
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 import aiohttp
 import pytest
@@ -11,7 +13,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 from miocooker.alice.adapter import Adapter, Journal
-from miocooker.alice.bridge import BridgeClient
+from miocooker.alice.bridge import BridgeClient, BridgeError
 from miocooker.alice.config import AliceConfig
 
 ON = 'devices.capabilities.on_off'
@@ -287,3 +289,68 @@ async def test_cached_catalog_does_not_authorize_start_with_malformed_live_catal
   rig.fake.view['programs'] = programs
   assert result_code(await rig.adapter.action('bad-catalog', [device(cap(MODE, 'cereals'), cap())])) == 'DEVICE_UNREACHABLE'
   assert not rig.fake.calls
+
+
+@pytest.fixture
+def resolver(monkeypatch):
+  """What names answer with, in the shape getaddrinfo returns; every lookup of them is counted."""
+  answers, lookups = {}, []
+  previous = socket.getaddrinfo
+
+  def lookup(host, *args, **options):
+    if host not in answers:
+      return previous(host, *args, **options)
+    lookups.append(host)
+    return [(socket.AF_INET6 if ":" in ip else socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 0))
+            for ip in answers[host]]
+
+  monkeypatch.setattr(socket, "getaddrinfo", lookup)
+  return SimpleNamespace(answers=answers, lookups=lookups)
+
+
+async def test_a_gateway_named_by_its_service_is_asked_by_an_address(rig, resolver):
+  port = urlsplit(rig.config.bridge_url).port
+  await rig.client.state()
+  assert resolver.lookups == []  # a literal address is never looked up
+  resolver.answers["miocooker"] = ["8.8.8.8", "127.0.0.1"]  # a public answer is passed over
+  config = replace(rig.config, bridge_url=f"http://miocooker:{port}")
+  client = BridgeClient(rig.client.session, config)
+  assert await client.state() and await client.state()
+  assert resolver.lookups == ["miocooker"]  # found once, then remembered
+  # The gateway takes a literal address for the Host header, and the page's origin for a command.
+  assert rig.fake.headers[-1]["Host"] == f"127.0.0.1:{port}"
+  await client.command({"action": "stop"}, timeout=2)
+  assert rig.fake.headers[-1]["Origin"] == f"http://127.0.0.1:{port}"
+  assert all("miocooker" not in str(headers) for headers in rig.fake.headers)
+  resolver.answers["gateway"] = ["fd12:3456:789a::10"]
+  assert await BridgeClient(rig.client.session, replace(config, bridge_url="http://gateway")).origin(1.0) == (
+    "http://[fd12:3456:789a::10]")
+
+
+async def test_a_name_that_answers_with_no_local_address_is_never_asked(rig, resolver):
+  resolver.answers["miocooker"] = ["8.8.8.8", "2001:4860:4860::8888"]
+  client = BridgeClient(rig.client.session, replace(rig.config, bridge_url="http://miocooker:8098"))
+  with pytest.raises(BridgeError):
+    await client.state()
+  resolver.answers["miocooker"] = []
+  with pytest.raises(BridgeError):  # nothing answers the name at all
+    await client.state()
+  assert not rig.fake.headers
+
+
+async def test_a_name_is_resolved_again_once_the_gateway_stopped_answering(rig, resolver, monkeypatch):
+  resolver.answers["miocooker"] = ["127.0.0.1"]
+  port = urlsplit(rig.config.bridge_url).port
+  client = BridgeClient(rig.client.session, replace(rig.config, bridge_url=f"http://miocooker:{port}"))
+  session, request = rig.client.session, rig.client.session.request
+  await client.state()
+
+  def gone(*args, **options):
+    raise aiohttp.ClientConnectionError("the gateway's container was started again")
+
+  monkeypatch.setattr(session, "request", gone)
+  with pytest.raises(BridgeError):
+    await client.state()
+  monkeypatch.setattr(session, "request", request)
+  await client.state()
+  assert resolver.lookups == ["miocooker", "miocooker"]

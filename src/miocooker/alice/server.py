@@ -3,6 +3,7 @@
 """Yandex REST contract and lifecycle of the private provider."""
 
 import asyncio
+import hmac
 import json
 import logging
 import sqlite3
@@ -11,6 +12,7 @@ from time import monotonic
 import aiohttp
 from aiohttp import web
 
+from ..metrics import Alice, CONTENT_TYPE, route
 from .adapter import Adapter, AuthorizationRevoked, Journal
 from .auth import OAuthStore, install_oauth, printable
 from .bridge import BridgeClient
@@ -19,6 +21,7 @@ from .notifications import Notifier
 LOG = logging.getLogger(__name__)
 AUTH = web.AppKey("alice_auth", OAuthStore)
 ADAPTER = web.AppKey("alice_adapter", Adapter)
+METRICS = web.AppKey("alice_metrics", Alice)
 MAX_BYTES = 16384
 HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
            "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer"}
@@ -118,9 +121,11 @@ def create_app(config, *, background=True):
   auth = OAuthStore(config.database, config.user_id)
   journal = Journal(config.database)
   readiness = CallbackReadiness(auth, journal, config.poll_interval)
+  metrics = Alice()
 
   @web.middleware
   async def protection(request, handler):
+    began, path, status = monotonic(), route(request), 500
     try:
       is_health = request.method == "HEAD" and request.path in ("/v1.0", "/v1.0/")
       if request.path.startswith("/v1.0") and not is_health:
@@ -133,37 +138,46 @@ def create_app(config, *, background=True):
           raise web.HTTPBadRequest(text="X-Request-Id is required")
         LOG.info("Yandex %s %s request_id=%s", request.method, request.path, ids[0])
       response = await handler(request)
+      status = response.status
     except web.HTTPException as error:
       error.headers.update(HEADERS)
+      status = error.status
       if error.status in (404, 405):
         _unmatched(request, error.status)
       raise
     except AuthorizationRevoked:
+      status = 401
       raise web.HTTPUnauthorized(headers={**HEADERS, "WWW-Authenticate": "Bearer"}) from None
     except (sqlite3.Error, OSError):
       LOG.error("Alice local storage unavailable")
       response = web.json_response({"error": "Internal error"}, status=500)
+    finally:
+      # Every request is counted, the refused ones too: a route is named by the code, never by the request.
+      metrics.served(request.method, path, status, monotonic() - began)
     # A header chosen further in is kept: the login form sends its own Referrer-Policy.
     response.headers.update({name: value for name, value in HEADERS.items() if name not in response.headers})
     return response
 
   app = web.Application(middlewares=[protection], client_max_size=MAX_BYTES)
   app[AUTH] = auth
-  install_oauth(app, config, auth)
+  app[METRICS] = metrics
+  install_oauth(app, config, auth, metrics)
 
   async def resources(application):
     task = None
     try:
       async with aiohttp.ClientSession(trust_env=False) as session:
-        adapter = Adapter(config, BridgeClient(session, config), journal)
+        notifier = None
+        adapter = Adapter(config, BridgeClient(session, config, metrics), journal)
         application[ADAPTER] = adapter
         if background:
           notifier = Notifier(
             session, skill_id=config.skill_id, token=config.callback_token, user_id=config.user_id,
             get_snapshot=adapter.snapshot, is_linked=readiness.is_ready, generation=readiness.generation,
-            interval=config.poll_interval,
+            interval=config.poll_interval, metrics=metrics,
           )
           task = asyncio.create_task(notifier.run())
+        metrics.watch(adapter, auth, notifier)
         try:
           yield
         finally:
@@ -183,6 +197,7 @@ def create_app(config, *, background=True):
     return web.Response(status=200)
 
   async def discovery(request):
+    request.app[METRICS].discoveries.add()
     device, _ = await request.app[ADAPTER].snapshot()
     modes = next((c["parameters"]["modes"] for c in device["capabilities"]
                   if c.get("parameters", {}).get("instance") == "program"), [])
@@ -197,14 +212,18 @@ def create_app(config, *, background=True):
 
   async def query(request):
     devices = _devices(await _json(request))
-    return envelope(request, devices=await request.app[ADAPTER].query(devices))
+    answers = await request.app[ADAPTER].query(devices)
+    request.app[METRICS].asked(answers)
+    return envelope(request, devices=answers)
 
   async def action(request):
     devices = _devices(await _json(request), action=True)
     token = request.headers["Authorization"].split()[1]
-    result = await request.app[ADAPTER].action(
+    adapter = request.app[ADAPTER]
+    result = await adapter.action(
       request.headers["X-Request-Id"], devices, authorized=lambda: auth.authorize_access(token),
     )
+    request.app[METRICS].commanded(adapter, devices, result)
     return envelope(request, devices=result)
 
   async def unlink(request):
@@ -214,9 +233,20 @@ def create_app(config, *, background=True):
       adapter.reset_selection()
     return web.json_response({"request_id": request.headers["X-Request-Id"]})
 
+  async def scrape(request):
+    # The port a reverse proxy publishes gives the numbers only to whoever knows the token;
+    # anyone else sees what a request without a route sees.
+    scheme, _, presented = request.headers.get("Authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not presented.isascii() or not hmac.compare_digest(
+        presented, config.metrics_token):
+      raise web.HTTPNotFound()
+    return web.Response(body=request.app[METRICS].read().encode("utf-8"), headers={"Content-Type": CONTENT_TYPE})
+
   app.add_routes([
     web.head("/v1.0", health), web.head("/v1.0/", health),
     web.get("/v1.0/user/devices", discovery), web.post("/v1.0/user/devices/query", query),
     web.post("/v1.0/user/devices/action", action), web.post("/v1.0/user/unlink", unlink),
   ])
+  if config.metrics_token:
+    app.add_routes([web.get("/metrics", scrape)])
   return app

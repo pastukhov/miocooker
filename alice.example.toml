@@ -16,13 +16,26 @@ database = "/state/alice.sqlite3"  # Compose bind mount: local-alice/state/.
 allow_start = false
 
 [listen]
-host = "192.168.1.10"  # Replace with THIS SERVER's LAN IP, not the router's IP.
+# By default the adapter listens on every address of the container, and the
+# compose file publishes its port on every address of the machine: KeenDNS
+# reaches it at THIS SERVER's LAN IP, not the router's IP, and port 8099.
+# Without Compose, name the address to listen on instead: 127.0.0.1, or the
+# server's LAN IP. Public addresses are rejected.
 port = 8099
-# KeenDNS forwards HTTP to this IP:port. With a proxy on the same host, use
-# 127.0.0.1 instead. Wildcard and public listener addresses are rejected.
+# host = "127.0.0.1"
+
+# The adapter's numbers (/metrics, Prometheus text format) are served on that
+# same port to whoever sends this variable's value as a Bearer credential.
+# Without the variable there is no such route. Generate a token, for example, with
+#   python3 -c "import secrets; print(secrets.token_urlsafe(32))"
+[metrics]
+token_env = "MIOCOOKER_ALICE_METRICS_TOKEN"
 
 [bridge]
-url = "http://127.0.0.1:8098"  # Existing miocooker HTTP API, never a public endpoint.
+# Under Compose the gateway's service name: it is resolved to an address for
+# each request and has to answer with a loopback or private one. Outside
+# Compose, the gateway's own address, such as http://127.0.0.1:8098.
+url = "http://miocooker:8098"  # Existing miocooker HTTP API, never a public endpoint.
 timeout = 1.0                 # State request timeout, seconds; at most 1 second.
 state_max_age = 45.0          # Reject state older than this, seconds.
 

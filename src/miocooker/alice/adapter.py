@@ -78,6 +78,9 @@ class Journal:
   def close(self):
     self.db.close()
 
+  def size(self) -> int:
+    return self.db.execute("SELECT COUNT(*) FROM alice_requests").fetchone()[0]
+
   def get(self, key, default=None):
     row = self.db.execute("SELECT value FROM alice_meta WHERE key=?", (key,)).fetchone()
     return json.loads(row[0]) if row else default
@@ -112,6 +115,7 @@ class Adapter:
   def __init__(self, config, bridge, journal):
     self.config, self.bridge, self.journal = config, bridge, journal
     self.lock = asyncio.Lock()
+    self.found_online = None  # what the adapter last saw of the cooker, until it looked
     self.reset_selection()
     self.catalog = journal.get("catalog", {})
     self.model = journal.get("model", None)
@@ -180,6 +184,12 @@ class Adapter:
     return value
 
   def online(self, view):
+    """Whether the cooker can be answered for; remembered for whoever measures the adapter."""
+    found = self._online(view)
+    self.found_online = found
+    return found
+
+  def _online(self, view):
     if not isinstance(view, dict) or view.get("reachable") is not True or view.get("setup") is not None:
       return False
     if self.live_catalog(view) is None:

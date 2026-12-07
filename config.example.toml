@@ -52,14 +52,18 @@ bowl_litres = 3.0
 # Xiaomi Home; the gateway then exits and needs a restart policy to come back
 # with the cooker found (restart: unless-stopped in Compose, Restart=always
 # in systemd).
+# The gateway's numbers are served next to the page, GET /metrics. Under Compose
+# the published port and the label that leads a metrics collector to the
+# container carry this port: change them together with it.
 enabled = true
-host = "127.0.0.1"
 port = 8098
-# To open it from a phone, name the address of this machine on the home network
-# here (or 0.0.0.0 for all of them). The page has no password and is not
-# encrypted: anyone who reaches the port can start a program, and while no
-# cooker is configured can sign the gateway in to their own Xiaomi account.
-# host = "0.0.0.0"
+# The page has no password and no encryption: anyone who reaches the port can
+# start a program, and while no cooker is configured can sign the gateway in to
+# their own Xiaomi account. It listens on every address of the machine by
+# default, and under Compose its port is published on all of them, so keep the
+# port inside the home network. To name one address instead (127.0.0.1 keeps
+# the page on this machine), set host; under Compose the setting is overridden.
+# host = "127.0.0.1"
 
 [mqtt]
 host = "192.168.0.2"

@@ -33,11 +33,19 @@ YANDEX_PROGRAMS = frozenset({
   "six", "seven", "eight", "nine", "ten",
 })
 IDENTIFIER = re.compile(r"[A-Za-z0-9_.-]{1,128}\Z")
+# A gateway named by a host name, such as the Compose service it runs as.
+HOSTNAME = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9_.-]{0,251}[A-Za-z0-9_])?\Z")
+METRICS_TOKEN = "MIOCOOKER_ALICE_METRICS_TOKEN"
 # A router may terminate public HTTPS and proxy HTTP to one LAN interface.
 # Use explicit RFC1918/ULA ranges: is_private also includes non-LAN addresses.
 LAN_NETWORKS = tuple(ipaddress.ip_network(value) for value in (
   "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7",
 ))
+
+
+def on_lan(address) -> bool:
+  """A loopback or private address: where the unauthenticated gateway may be."""
+  return address.is_loopback or any(address in network for network in LAN_NETWORKS)
 
 
 @dataclass(frozen=True)
@@ -53,9 +61,10 @@ class AliceConfig:
   user_id: str = "miocooker-owner"
   device_id: str = "miocooker-01"
   name: str = "Мультиварка"
-  host: str = "127.0.0.1"
+  host: str = "0.0.0.0"  # every address: in a container, the published port decides who reaches it
   port: int = 8099
   bridge_url: str = "http://127.0.0.1:8098"
+  metrics_token: str = field(default="", repr=False)  # empty: no numbers are served
   bridge_timeout: float = 1.0
   action_timeout: float = 2.0
   state_max_age: float = 45.0
@@ -90,9 +99,9 @@ def load_config(path: Path, *, environ=None) -> AliceConfig:
   env = os.environ if environ is None else environ
   with Path(path).open("rb") as stream:
     data = tomllib.load(stream)
-  oauth, callbacks = data.get("oauth", {}), data.get("callbacks", {})
+  oauth, callbacks, metrics = data.get("oauth", {}), data.get("callbacks", {}), data.get("metrics", {})
   bridge, listen = data.get("bridge", {}), data.get("listen", {})
-  for section in (oauth, callbacks, bridge, listen):
+  for section in (oauth, callbacks, bridge, listen, metrics):
     if not isinstance(section, dict):
       raise ValueError("Configuration sections must be tables")
 
@@ -107,19 +116,37 @@ def load_config(path: Path, *, environ=None) -> AliceConfig:
   bridge_url = _origin(bridge.get("url", "http://127.0.0.1:8098"), "http")
   try:
     address = ipaddress.ip_address(urlsplit(bridge_url).hostname)
-    host = listen.get("host", "127.0.0.1")
-    if not isinstance(host, str) or "%" in host:
-      raise ValueError("Expected an unscoped literal listener IP")
+  except ValueError:
+    # A name, such as the gateway's Compose service. It is resolved for each
+    # request and has to answer with a loopback or private address.
+    if not HOSTNAME.fullmatch(urlsplit(bridge_url).hostname or ""):
+      raise ValueError("bridge.url must name the gateway by an IP address or a host name") from None
+  else:
+    if not on_lan(address):
+      raise ValueError("The unauthenticated bridge must be on loopback or a private network")
+  host = listen.get("host", "0.0.0.0")
+  if not isinstance(host, str) or "%" in host:
+    raise ValueError("Expected an unscoped literal listener IP")
+  try:
     bind_address = ipaddress.ip_address(host)
   except ValueError:
-    raise ValueError("Use literal IP addresses for the local bridge and listener") from None
-  if not (address.is_loopback or address.is_private) or address.is_unspecified or address.is_multicast:
-    raise ValueError("The unauthenticated bridge must be on loopback or a private network")
-  if not (bind_address.is_loopback or any(bind_address in network for network in LAN_NETWORKS)):
-    raise ValueError("Listen on loopback or an explicit private LAN IP behind an HTTPS reverse proxy")
+    raise ValueError("listen.host must be a literal IP address") from None
+  if not (on_lan(bind_address) or bind_address.is_unspecified):
+    raise ValueError(
+      "Listen on loopback, on 0.0.0.0 (what a container with a published port needs) "
+      "or on an explicit private LAN IP behind an HTTPS reverse proxy"
+    )
   port = listen.get("port", 8099)
   if type(port) is not int or not 1 <= port <= 65535:
     raise ValueError("listen.port must be a valid TCP port")
+  # The numbers are read by whoever knows the token; without one there is no route at all.
+  name = metrics.get("token_env", METRICS_TOKEN)
+  if not isinstance(name, str) or not name:
+    raise ValueError("metrics.token_env must name an environment variable")
+  metrics_token = (env.get(name) or "").strip()
+  if metrics_token and (not 16 <= len(metrics_token) <= 256
+                        or any(not 33 <= ord(c) <= 126 for c in metrics_token)):
+    raise ValueError("The metrics token must be 16 to 256 characters without spaces")
   programs = data.get("programs", DEFAULT_PROGRAMS)
   if (not isinstance(programs, dict) or not programs
       or any(k not in YANDEX_PROGRAMS or not isinstance(v, str) or (v not in PROGRAMS and v != "hold")
@@ -161,7 +188,7 @@ def load_config(path: Path, *, environ=None) -> AliceConfig:
     public_url=public_url, client_id=client_id, client_secret=client_secret, username=username,
     password_hash=password_hash, skill_id=skill_id,
     callback_token=secret(callbacks, "token_env", "MIOCOOKER_ALICE_CALLBACK_TOKEN"), database=database,
-    user_id=user_id, device_id=device_id, name=name, host=host, port=port,
+    user_id=user_id, device_id=device_id, name=name, host=host, port=port, metrics_token=metrics_token,
     bridge_url=bridge_url, programs=dict(sorted(programs.items())), allow_start=allow_start,
     bridge_timeout=_number(bridge.get("timeout", 1.0), 0.1, 1.0, "bridge.timeout"),
     state_max_age=_number(bridge.get("state_max_age", 45.0), 2, 120, "bridge.state_max_age"),

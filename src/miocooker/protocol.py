@@ -154,6 +154,7 @@ class MiioClient:
     self._lock = asyncio.Lock()
     self._receiver = None
     self._transport = None
+    self.retried = None  # called, if set, whenever a request is sent again
 
   @property
   def device_id(self) -> str:
@@ -241,10 +242,14 @@ class MiioClient:
           if last:
             raise MiioError(f"{self.host} did not answer {method}") from error
           LOG.warning("%s: %s (%s), retrying", self.host, method, type(error).__name__)
+          if self.retried is not None:
+            self.retried()
         except MiioDeviceError as error:
           if error.code not in RECOVERABLE_ERRORS or last:
             raise
           LOG.warning("%s: %s", self.host, error)
+          if self.retried is not None:
+            self.retried()
       raise MiioError("unreachable")
 
   def close(self):

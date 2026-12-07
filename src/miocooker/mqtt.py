@@ -20,10 +20,11 @@ class PublishError(Exception):
 
 
 class Broker:
-  def __init__(self, config, topics, discovery_message=None):
+  def __init__(self, config, topics, discovery_message=None, *, metrics):
     self.config = config
     self.topics = topics
     self.discovery_message = discovery_message
+    self.metrics = metrics
     self.commands = asyncio.Queue(maxsize=16)
     self.client = mqtt.Client(
       mqtt.CallbackAPIVersion.VERSION2,
@@ -74,10 +75,13 @@ class Broker:
       self.commands.put_nowait((received, payload))
     except asyncio.QueueFull:
       LOG.warning("Command queue full; dropping the command")
+      self.metrics.dropped.add(reason="queue_full")
 
   def _on_disconnect(self, client, userdata, flags, reason_code, properties):
     if reason_code.is_failure:
       LOG.warning("MQTT disconnected (%s); reconnecting", reason_code)
+      # paho's thread: the count is taken on the loop, with every other change.
+      self.loop.call_soon_threadsafe(self.metrics.disconnections.add)
 
   def _on_connect_fail(self, client, userdata):
     LOG.warning("MQTT connection to %s failed; retrying", self.config.mqtt_host)
@@ -97,19 +101,24 @@ class Broker:
       raise PublishError("MQTT broker is unavailable") from None
 
   async def publish(self, topic: str, payload: dict | str, *, retain: bool = False) -> None:
+    kind = "discovery" if topic.endswith("/config") else topic.rsplit("/", 1)[-1]
     if not self.client.is_connected():
+      self.metrics.publications.add(topic=kind, result="failed")
       raise PublishError("MQTT broker is disconnected")
     if isinstance(payload, dict):
       payload = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
     message = self.client.publish(topic, payload, qos=1, retain=retain)
     if message.rc != mqtt.MQTT_ERR_SUCCESS:
+      self.metrics.publications.add(topic=kind, result="failed")
       raise PublishError("MQTT could not queue publication")
     try:
       await asyncio.to_thread(message.wait_for_publish, 5)
       if not message.is_published():
         raise PublishError("MQTT publication acknowledgement timed out")
     except RuntimeError:
+      self.metrics.publications.add(topic=kind, result="failed")
       raise PublishError("MQTT publication failed") from None
+    self.metrics.publications.add(topic=kind, result="ok")
 
   async def stop(self) -> None:
     if self.client.is_connected():

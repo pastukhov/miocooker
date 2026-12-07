@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import signal
+import sys
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
@@ -86,6 +87,11 @@ async def run(args, config: Config | None) -> bool:
       found = await discover()
       for address, (device_id, mac) in sorted(found.items()):
         print(address, device_id.hex(), mac.hex() if mac else "-", sep="\t")
+      if not found:
+        # A broadcast of a container in a Docker network does not reach the home network.
+        print("No miIO device answered. The search is a broadcast, which leaves a container only "
+              "in its host's own network: under Compose run `docker compose run --rm tools discover`, "
+              "with docker add --network host.", file=sys.stderr)
       return True
     if args.command == "login":
       from .account import report, sign_in

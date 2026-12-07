@@ -336,8 +336,11 @@ def _error(name: str, status: int = 400) -> web.Response:
   return web.json_response({"error": name}, status=status, headers=headers)
 
 
-def install_oauth(app: web.Application, config, store: OAuthStore) -> None:
-  """Register the login and token endpoints. The server owns store cleanup."""
+def install_oauth(app: web.Application, config, store: OAuthStore, metrics=None) -> None:
+  """Register the login and token endpoints. The server owns store cleanup.
+
+  `metrics`, if given, counts the logins and the tokens by how they ended.
+  """
   failures = _RateLimit(10, 300)
   bad_clients = _RateLimit(30, 300)
   forms = _RateLimit(60, 60)
@@ -356,6 +359,11 @@ def install_oauth(app: web.Application, config, store: OAuthStore) -> None:
     return response
 
   app.middlewares.append(secure_headers)
+
+  def login_result(outcome):
+    """Count a sign-in by how it ended, the accepted ones too."""
+    if metrics is not None:
+      metrics.logins.add(result=outcome)
 
   def refused_authorization(name, values):
     # A request sent to the wrong endpoint is otherwise invisible: for example
@@ -407,6 +415,7 @@ def install_oauth(app: web.Application, config, store: OAuthStore) -> None:
     values = await _form(request)
     if set(values) != {"nonce", "username", "password"}:
       LOG.warning("Login refused: unexpected fields %s", _names(values))
+      login_result("invalid_request")
       return _error("invalid_request")
     nonce = values["nonce"]
     cookie = request.cookies.get(COOKIE_NAME, "")
@@ -417,6 +426,7 @@ def install_oauth(app: web.Application, config, store: OAuthStore) -> None:
       # itself again without the cookie that was deleted. The owner is told so.
       if store.was_submitted(nonce):
         LOG.warning("Login form sent again after its first submission")
+        login_result("repeated")
         raise web.HTTPForbidden(text="This form was already submitted; return to the app or start the linking again")
       # Which check failed and nothing else: this page is on the public internet,
       # and the owner only sees a generic refusal.
@@ -426,23 +436,28 @@ def install_oauth(app: web.Application, config, store: OAuthStore) -> None:
         "session cookie does not match the form" if not _same(cookie, nonce) else
         "Origin header %s is not the public URL" % "".join(
           char if char.isprintable() else "?" for char in origin[:200])))
+      login_result("invalid_session")
       raise web.HTTPForbidden(text="Invalid login session")
     failures.check()
     pending = store.consume_login(nonce)
     if pending is None:
       LOG.warning("Login refused: form expired or already used")
+      login_result("expired")
       raise web.HTTPForbidden(text="Expired or used login session; open the linking page again")
     # Reserve the rate-limit slot before the password hash yields to another request.
     failures.record()
     valid_password = await asyncio.to_thread(verify_password, values["password"], config.password_hash)
     if not valid_password or not _same(values["username"], config.username):
       LOG.warning("Login refused: wrong username or password")
+      login_result("wrong_credentials")
       raise web.HTTPUnauthorized(text="Invalid credentials; open the linking page again")
     code = store.issue_code(pending)
     if code is None:
       LOG.warning("Login refused: login session was revoked")
+      login_result("revoked")
       raise web.HTTPForbidden(text="Login session was revoked; open the linking page again")
     LOG.info("Login accepted: the redirect to Yandex is issued")
+    login_result("accepted")
     location = (REDIRECT_URI + "?" + urlencode({"code": code}) + "&state=" + _spelled_for_wire(pending["state"])
                 + "&" + urlencode({"client_id": pending["client_id"], "scope": pending["scope"]}))
     response = web.Response(status=302, headers={"Location": location})
@@ -477,6 +492,8 @@ def install_oauth(app: web.Application, config, store: OAuthStore) -> None:
 
     def refused(name, status=400):
       LOG.warning("Token request refused: %s", name)
+      if metrics is not None:
+        metrics.tokens.add(grant=grant if grant in ("authorization_code", "refresh_token") else "other", result=name)
       return _error(name, status)
 
     bad_clients.check()
@@ -500,6 +517,8 @@ def install_oauth(app: web.Application, config, store: OAuthStore) -> None:
     if result is None:
       return refused("invalid_grant")
     LOG.info("Token issued: %s", grant)
+    if metrics is not None:
+      metrics.tokens.add(grant=grant, result="issued")
     return web.json_response(result)
 
   async def token(request):

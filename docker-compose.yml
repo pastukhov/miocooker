@@ -6,12 +6,19 @@ services:
     image: miocooker
     container_name: miocooker
     restart: unless-stopped
-    # miIO is UDP on the local network; host networking keeps broadcasts,
-    # the device clock handshake and ARP lookups working.
-    network_mode: host
+    # miIO goes to the cooker's own address over UDP, so the container needs
+    # no network of the host (see "Limitations" in the README). The page is
+    # published on every address of this machine; it has no password, so keep
+    # the port inside the home network. The number is web.port in config.toml.
+    ports:
+      - "8098:8098"
     env_file: local/endpoints.env
     environment:
       TZ: ${TZ:-Europe/Moscow}
+      # Inside the container the page listens on all of the container's own
+      # addresses, whatever address the configuration names: the published
+      # port decides who reaches it.
+      MIOCOOKER_WEB_HOST: "0.0.0.0"
     volumes:
       # Read and write: the page signs in to Xiaomi Home when no cooker is
       # configured, and saves login.json and devices.json next to the config;
@@ -26,13 +33,22 @@ services:
     build: .
     image: miocooker
     restart: unless-stopped
-    # Share the host's loopback, not the gateway container's lifecycle.
-    # Alice binds the configured server LAN IP for Keenetic. The gateway API
-    # stays on 127.0.0.1:8098 and is not published through KeenDNS.
-    network_mode: host
+    # The adapter reaches the gateway by its service name (bridge.url in
+    # alice.toml: http://miocooker:8098) and listens on all of the container's
+    # own addresses. Its port is published on every address of this machine,
+    # where Keenetic/KeenDNS finds it. The gateway API is not published through
+    # KeenDNS.
     depends_on:
       miocooker:
         condition: service_started
+    ports:
+      # listen.port in alice.toml.
+      - "8099:8099"
+    labels:
+      # For an agent that finds /metrics by the labels of a container (see the
+      # Dockerfile): the port published here. The adapter's numbers are served
+      # on it to whoever knows the metrics token (alice.toml).
+      prometheus.io/port: "8099"
     # Single-quote the password hash in this file to preserve its $ signs.
     env_file: local-alice/alice.env
     environment:
@@ -83,12 +99,19 @@ services:
   # One-off commands, above all the Xiaomi sign-in for those who prefer the
   # command line to the page:
   #   docker compose run --rm tools login
+  # This service has the host's own network, the only container of the project
+  # that does: the search for miIO devices is a broadcast, which does not leave
+  # a container's own network. It runs while a command does:
+  #   docker compose run --rm tools discover
   # The profile keeps this service out of `docker compose up`.
   tools:
     build: .
     image: miocooker
     profiles: ["tools"]
     network_mode: host
+    labels:
+      # Nothing long-lived to read numbers from.
+      prometheus.io/scrape: "false"
     environment:
       TZ: ${TZ:-Europe/Moscow}
     volumes:

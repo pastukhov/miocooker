@@ -586,7 +586,7 @@ async def test_the_bridge_serves_the_page_only_when_enabled(monkeypatch):
   monkeypatch.setattr(service, "serve", fake_serve)
   for enabled in (True, False):
     bridge, cooker, broker = make_bridge(web_enabled=enabled, web_port=free_port())
-    monkeypatch.setattr(service, "Broker", lambda config, topics, discovery: broker)
+    monkeypatch.setattr(service, "Broker", lambda config, topics, discovery, *, metrics: broker)
     monkeypatch.setattr(bridge, "_identify", lambda: asyncio.sleep(0, result="miocooker_test"))
     running = asyncio.create_task(bridge.run())
     await asyncio.sleep(0.05)

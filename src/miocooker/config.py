@@ -18,7 +18,7 @@ TOKEN = re.compile(r"[0-9a-fA-F]{32}")
 CREDENTIALS_FILE = "login.json"
 DEVICES_FILE = "devices.json"
 SETTINGS_FILE = "settings.json"
-WEB_HOST = "127.0.0.1"
+WEB_HOST = "0.0.0.0"
 WEB_PORT = 8098
 DID = re.compile(r"[\w.-]{1,64}")
 NAME = re.compile(r"[^\x00-\x1f\x7f]{1,64}")
@@ -266,8 +266,13 @@ def mqtt_connection(mqtt: dict) -> dict:
 
 
 def web_settings(web: dict) -> dict:
-  """The web interface: on by default, reachable from this machine only."""
-  host = web.get("host", WEB_HOST)
+  """The web interface: on by default, on every address of the machine it runs on.
+
+  Under Compose the port published for the container decides who reaches the
+  page; the environment names every address of the container, whatever address
+  the configuration gives.
+  """
+  host = os.environ.get("MIOCOOKER_WEB_HOST") or web.get("host", WEB_HOST)
   if host != "localhost":
     try:
       ipaddress.ip_address(host)

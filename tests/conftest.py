@@ -231,6 +231,7 @@ class StubCooker:
     self.info_available = False
     self.model = None
     self.clock = datetime(2026, 12, 3, 12, 0)  # noon, so that a test does not depend on the hour it runs at
+    self.client = SimpleNamespace(retried=None)  # as the bridge finds the real client's
 
   async def info(self, *, timeout=None):
     self.calls.append(("info", timeout))
@@ -306,6 +307,7 @@ class StubBroker:
   def __init__(self):
     self.published = []
     self.commands = asyncio.Queue(maxsize=16)
+    self.client = SimpleNamespace(is_connected=lambda: True)
 
   async def start(self):
     pass

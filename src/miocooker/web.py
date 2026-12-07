@@ -12,12 +12,12 @@ import json
 import logging
 import math
 from importlib.resources import files
-from time import time
+from time import monotonic, time
 from urllib.parse import urlsplit
 
 from aiohttp import web
 
-from . import labels, profiles, recipes
+from . import labels, metrics, profiles, recipes
 
 LOG = logging.getLogger(__name__)
 
@@ -232,15 +232,21 @@ def create_app(bridge, broker, config) -> web.Application:
   @web.middleware
   async def check_host(request, handler):
     """Answer only to the address the server listens on, which blocks DNS rebinding."""
+    began, route, status = monotonic(), metrics.route(request), 500
     try:
       if not host_allowed(request.host, address, port):
         raise web.HTTPForbidden()
       response = await handler(request)
+      response.headers.update(HEADERS)
+      status = response.status
+      return response
     except web.HTTPException as error:
       error.headers.update(HEADERS)  # refusals carry the protective headers too
+      status = error.status
       raise
-    response.headers.update(HEADERS)
-    return response
+    finally:
+      # Every request is counted, the refused ones too: a route is named by the code, never by the request.
+      bridge.metrics.served(request.method, route, status, monotonic() - began)
 
   app = web.Application(middlewares=[check_host], client_max_size=MAX_COMMAND_BYTES)
   assets = files("miocooker").joinpath("static")
@@ -255,6 +261,11 @@ def create_app(bridge, broker, config) -> web.Application:
 
   async def dishes(request):
     return web.Response(text=compact(recipe_book(bridge, config)), content_type="application/json")
+
+  async def scrape(request):
+    """The numbers of the gateway, for whoever collects them."""
+    return web.Response(body=bridge.metrics.read(bridge, broker).encode("utf-8"),
+                        headers={"Content-Type": metrics.CONTENT_TYPE})
 
   async def command(request):
     if request.headers.get("Origin") != f"http://{request.host}":
@@ -332,7 +343,7 @@ def create_app(bridge, broker, config) -> web.Application:
       return web.json_response({"status": "unreachable"}, status=503)
     # The command runs to its end even when the page stops waiting, so its result
     # is published to MQTT all the same.
-    task = asyncio.create_task(bridge.run_command(broker, compact(values).encode()))
+    task = asyncio.create_task(bridge.run_command(broker, compact(values).encode(), source="page"))
     running.add(task)
     task.add_done_callback(running.discard)
     done, _ = await asyncio.wait({task}, timeout=COMMAND_WAIT)
@@ -382,6 +393,7 @@ def create_app(bridge, broker, config) -> web.Application:
     web.get("/api/state", state),
     web.get("/api/recipes", dishes),
     web.post("/api/command", command),
+    web.get("/metrics", scrape),
   ]
   if bridge.setup is not None:
     # The sign-in exists only while no cooker is configured.

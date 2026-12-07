@@ -216,3 +216,23 @@ def test_raw_parameters_are_checked_as_json(tmp_path):
   config = write(tmp_path, CONFIG.replace('[mqtt]', 'allow_raw = true\n[mqtt]'))
   assert cli.main(["-c", str(config), "raw", "miio.info", "{"]) == 1
   assert cli.main(["-c", str(config), "raw", "miio.info", '{"a": 1}']) == 1
+
+
+def test_discover_names_the_way_out_of_a_container_when_nothing_answers(monkeypatch, capsys):
+  async def nothing(*args, **options):
+    return {}
+
+  monkeypatch.setattr(cli, "discover", nothing)
+  assert cli.main(["discover"]) == 0
+  # The table stays clean for whatever reads it; the hint is on the error stream.
+  assert "tools discover" in capsys.readouterr().err
+
+
+def test_discover_says_nothing_more_when_a_device_answers(monkeypatch, capsys):
+  async def found(*args, **options):
+    return {"192.0.2.10": (bytes.fromhex("01279404"), None)}
+
+  monkeypatch.setattr(cli, "discover", found)
+  assert cli.main(["discover"]) == 0
+  out = capsys.readouterr()
+  assert (out.out, out.err) == ("192.0.2.10\t01279404\t-\n", "")
