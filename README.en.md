@@ -349,7 +349,7 @@ scrape_configs:
         target_label: service
 ```
 
-A ready Grafana dashboard is [deploy/grafana-dashboard.json](deploy/grafana-dashboard.json): what the cooker does now, the cooking of the period, polls and commands, Yandex's requests, the memory of the services. In Grafana: Dashboards → New → Import, upload the file.
+A ready Grafana dashboard is [deploy/grafana-dashboard.json](deploy/grafana-dashboard.json): what the cooker does now, the cooking of the period, polls and commands, Yandex's requests, the memory of the services. In Grafana: Dashboards → New → Import, upload the file. The datasource of the file is named by the id it has on the author's server: choose your own after the import.
 
 ## Configuration
 
