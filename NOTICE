@@ -115,6 +115,24 @@ chunmi.cooker.tw1, whose packets have another layout, is described by
 ilshang2/xiaomi-rice-cooker-ha (https://github.com/ilshang2/xiaomi-rice-cooker-ha,
 MIT); none of its code is part of this package.
 
+Recipes (src/miocooker/recipes.py)
+
+The dishes are written for this package. The facts they rest on are Xiaomi's,
+read on 2026-12-07 in the support FAQ of the induction heating rice cookers:
+the measuring cup holds 160 g of rice (https://www.mi.com/global/support/faq/details/KA-07542);
+the numbers inside the bowl are cups of rice, with water up to the mark of as
+many cups, five cups of rice at most in the 3-litre bowl and one cup for
+porridge (https://www.mi.com/my/support/faq/details/KA-521546); the user
+manual draws the scales of both bowls, the 3-litre one with rice marks 1 to 5
+and the porridge scale of "1杯米", "3/4", "1/2" beside "1/2杯米", "1/4",
+and limits the water under a steam basket to the mark 2
+(https://cdn.cnbj1.fds.api.mi-img.com/ics-resources/articles/6125b0a49329d56962c7f743.html).
+On 2026-12-07 the owner's bowl was recognised as the 3-litre one from a
+photograph of that porridge scale. The cooker does not report the volume of
+its bowl, and one model comes with the 3-litre and the 4-litre bowl alike, so
+the page counts for the volume set in the configuration. None of the dishes
+has been cooked on a cooker.
+
 Golos Text (SIL Open Font License 1.1)
 
 src/miocooker/static/golos-text-cyrillic.woff2 and golos-text-latin.woff2 are

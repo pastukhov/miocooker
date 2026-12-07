@@ -65,6 +65,9 @@ async def test_page_and_assets(panel):
   assert 'id="warmth-field" hidden' in page and '<select id="warmth"' in page
   # The sign-in of a first start stands in for the controls until a cooker is found.
   assert 'id="setup" hidden' in page and '<img id="setup-code"' in page
+  # Under the buttons, the dish of the chosen program, shown once a program is chosen.
+  assert 'id="recipe" aria-labelledby="recipe-title" hidden' in page and '<ol class="steps" id="steps">' in page
+  assert ".recipe" in await (await panel.client.get("/style.css")).text()
   assert ".coil .winding path" in await (await panel.client.get("/style.css")).text()
   for name, kind in (
     ("app.js", "text/javascript"), ("style.css", "text/css"),
@@ -88,10 +91,12 @@ async def test_state(panel):
   assert [program["id"] for program in view["programs"]] == (
     PROGRAMS + ["hold"] + list(profiles.HOLD_RECIPES) + list(profiles.CHAIN_RECIPES))
   # The constant-temperature hold comes after the built-in programs, with what it takes: the water from 32
-  # to 97 °C is the sensor's own range through the correction.
+  # to 97 °C is the sensor's own range through the correction. The time and the temperature the page fills in
+  # are those of its dish.
   assert view["programs"][len(PROGRAMS)] == {
     "id": "hold", "name": "Су-вид", "description": "Продукт в пакете готовится в воде при точной температуре",
-    "minutes": 60, "temperature_min": 32, "temperature_max": 97, "minutes_min": 1, "minutes_max": 720,
+    "minutes": 90, "temperature": 63, "temperature_min": 32, "temperature_max": 97, "minutes_min": 1,
+    "minutes_max": 720,
   }
   # Then the dishes that are a hold: their water temperature and time; the multicooker's are the cook's.
   assert view["programs"][len(PROGRAMS) + 1] == {
@@ -119,7 +124,7 @@ async def test_state(panel):
     "schedule": True, "warm_after": True,
   }
   assert view["programs"][2] == {
-    "id": "zhuzhou", "name": "Каша", "description": "Каша из риса и других круп на слабом нагреве",
+    "id": "zhuzhou", "name": "Каша", "description": "Рисовая каша, густая или жидкая",
     "minutes": 90, "minutes_min": 40, "minutes_max": 240, "duration": "1 час 30 минут",
     "duration_range": "от 40 минут до 4 часов", "schedule": True, "warm_after": True,
   }
@@ -153,6 +158,65 @@ async def test_state(panel):
   assert panel.bridge.config.cooker_token not in body
 
 
+async def test_the_dishes_of_the_bowl(panel):
+  # Asked for apart from the state: every program the page offers, in its amounts for the bowl.
+  response = await panel.client.get("/api/recipes")
+  assert (response.status, response.content_type, response.headers["Cache-Control"]) == (
+    200, "application/json", "no-store")
+  book = await response.json()
+  view = await (await panel.client.get("/api/state")).json()
+  assert (book["language"], book["bowl_litres"], book["bowl"]) == ("ru", 3.0, "на чашу 3 л")
+  assert list(book["recipes"]) == [program["id"] for program in view["programs"]]
+  assert book["recipes"]["stewing"] == {
+    "title": "Говядина, тушённая с овощами", "servings": "4 порции",
+    "ingredients": [
+      {"name": "Говядина (лопатка или грудинка)", "note": "кубиками по 3 см", "amount": "700 г"},
+      {"name": "Морковь", "note": "кружками", "amount": "2 шт."},
+      {"name": "Лук репчатый", "note": "полукольцами", "amount": "2 шт."},
+      {"name": "Томатная паста", "note": None, "amount": "1 ст. л."},
+      {"name": "Вода или бульон", "note": "горячие", "amount": "500 мл"},
+      {"name": "Растительное масло", "note": None, "amount": "2 ст. л."},
+      {"name": "Лавровый лист", "note": None, "amount": "1 лист"},
+      {"name": "Соль", "note": None, "amount": "по вкусу"},
+    ],
+    "steps": [
+      "Обжарьте мясо в масле до корочки, добавьте лук и морковь, через 5 минут — томатную пасту. "
+      "Можно обойтись и без обжарки.",
+      "Переложите всё в чашу, залейте горячей водой так, чтобы она едва покрывала мясо, добавьте соль и лавровый лист.",
+      "Закройте крышку и нажмите «Запустить»: 2 часа при 95 °C.",
+    ],
+    "note": None,
+  }
+  assert (book["recipes"]["jingzhu"]["note"], book["recipes"]["baowen"]["servings"]) == (
+    "В чашу 3 л входит до 5 стаканов риса. Для суши и роллов так же варят круглозёрный рис.", None)
+
+
+async def test_a_bigger_bowl_takes_more():
+  # The volume of the bowl is a setting: the grams and the millilitres follow it, and the page says which bowl.
+  bridge, cooker, broker = make_bridge(bowl_litres=4, web_port=free_port())
+  client = TestClient(TestServer(interface.create_app(bridge, broker, bridge.config), port=bridge.config.web_port))
+  await client.start_server()
+  try:
+    book = await (await client.get("/api/recipes")).json()
+    assert (book["bowl_litres"], book["bowl"]) == (4.0, "на чашу 4 л")
+    assert (book["recipes"]["stewing"]["ingredients"][0]["amount"], book["recipes"]["stewing"]["servings"]) == (
+      "925 г", "5 порций")
+    assert book["recipes"]["jingzhu"]["note"].startswith("В чашу 4 л входит до 8 стаканов риса.")
+    # The water eggs boil in is the same, and the hold's dish is the same.
+    assert book["recipes"]["boiling"]["ingredients"][1]["amount"] == "1000 мл"
+  finally:
+    await client.close()
+
+
+async def test_no_dishes_without_a_cooker_or_for_the_pressure_models(setup_panel, panel):
+  # While the page signs in there is nothing to cook from; the pressure models offer no hold and its dishes.
+  assert await (await setup_panel.client.get("/api/recipes")).json() == {
+    "language": "ru", "bowl_litres": 3.0, "bowl": "на чашу 3 л", "recipes": {}}
+  panel.cooker.model = "chunmi.cooker.press1"
+  book = await (await panel.client.get("/api/recipes")).json()
+  assert "quick_rice" in book["recipes"] and "hold" not in book["recipes"] and "pilaf" not in book["recipes"]
+
+
 async def test_no_hold_for_pressure_models(panel):
   # Their yoghurt packet is laid out another way, so the choice is not offered at all.
   panel.cooker.model = "chunmi.cooker.press1"
@@ -176,6 +240,12 @@ async def test_english_labels():
     assert view["programs"][-1]["name"] == "Pilaf"
     assert view["programs"][-3]["description"] == "Your own recipe: your temperature and time"
     assert view["programs"][len(PROGRAMS)]["description"] == "Food in a bag cooked in water at an exact temperature"
+    # The dishes follow the language of the page.
+    book = await (await client.get("/api/recipes")).json()
+    assert (book["language"], book["bowl"], book["recipes"]["stewing"]["title"]) == (
+      "en", "for a 3 L bowl", "Beef stewed with vegetables")
+    assert (book["recipes"]["stewing"]["servings"], book["recipes"]["stewing"]["steps"][-1]) == (
+      "4 servings", "Close the lid and press Start: 2 hours at 95 °C.")
   finally:
     await client.close()
 

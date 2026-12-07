@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 from aiohttp import web
 
-from . import labels, profiles
+from . import labels, profiles, recipes
 
 LOG = logging.getLogger(__name__)
 
@@ -121,11 +121,13 @@ def view(bridge, config) -> dict:
       "warm_after": profiles.can_keep_warm(profile),  # and keeping the dish warm afterwards
     }
 
+  # The time and the water temperature the page offers are those of the hold's dish.
+  dish = recipes.RECIPES[profiles.HOLD.id]
   sous_vide = {
     "id": profiles.HOLD.id,
     "name": profiles.HOLD.name_ru if russian else profiles.HOLD.name,
     "description": profiles.HOLD.description_ru if russian else profiles.HOLD.description,
-    "minutes": 60,
+    "minutes": dish.minutes, "temperature": dish.temperature,
     "temperature_min": low, "temperature_max": high,
     "minutes_min": profiles.HOLD_MINUTES[0], "minutes_max": profiles.HOLD_MINUTES[1],
   }
@@ -170,6 +172,24 @@ def view(bridge, config) -> dict:
     "hold_running": bridge.hold,
     "auto_keep_warm": bridge.auto_keep_warm,  # the saved setting the page switches
     "guarded_commands": 1, "guarded_hold": True,
+  }
+
+
+def recipe_book(bridge, config) -> dict:
+  """The dish of every program the page offers, in its amounts for the bowl of the cooker.
+
+  It is asked for apart from the state: a dish does not change while the
+  cooker does.
+  """
+  language = "ru" if config.language == "ru" else "en"
+  dishes = {}
+  for program in view(bridge, config)["programs"]:
+    dish = recipes.recipe_for(program["id"], config.bowl_litres, language)
+    if dish is not None:
+      dishes[program["id"]] = dish
+  return {
+    "language": config.language, "bowl_litres": config.bowl_litres,
+    "bowl": recipes.bowl_text(config.bowl_litres, language), "recipes": dishes,
   }
 
 
@@ -232,6 +252,9 @@ def create_app(bridge, broker, config) -> web.Application:
 
   async def state(request):
     return web.Response(text=compact(view(bridge, config)), content_type="application/json")
+
+  async def dishes(request):
+    return web.Response(text=compact(recipe_book(bridge, config)), content_type="application/json")
 
   async def command(request):
     if request.headers.get("Origin") != f"http://{request.host}":
@@ -357,6 +380,7 @@ def create_app(bridge, broker, config) -> web.Application:
     web.get("/golos-text-cyrillic.woff2", asset("golos-text-cyrillic.woff2", "font/woff2")),
     web.get("/golos-text-latin.woff2", asset("golos-text-latin.woff2", "font/woff2")),
     web.get("/api/state", state),
+    web.get("/api/recipes", dishes),
     web.post("/api/command", command),
   ]
   if bridge.setup is not None:

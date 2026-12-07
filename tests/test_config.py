@@ -36,6 +36,7 @@ def test_defaults(tmp_path):
   assert (config.prefix, config.discovery_prefix) == ("", "homeassistant")
   assert (config.home_assistant, config.allow_raw) == (True, False)
   assert (config.sensor_slope, config.sensor_intercept) == (0.846, 2.86)
+  assert config.bowl_litres == 3.0  # the recipes are written for a 3-litre bowl
   assert (config.poll_interval, config.idle_poll_interval, config.request_timeout, config.retries) == (
     10.0, 30.0, 5.0, 2,
   )
@@ -82,6 +83,7 @@ model = "chunmi.cooker.normal2"
 mac = "40:31:3C:12:34:56"
 sensor_slope = 1
 sensor_intercept = 0
+bowl_litres = 4
 [mqtt]
 host = "mqtt.example"
 port = 8884
@@ -94,6 +96,7 @@ home_assistant = false
   assert (config.cooker_model, config.cooker_mac, config.sensor_slope, config.sensor_intercept) == (
     "chunmi.cooker.normal2", "40313c123456", 1, 0,
   )
+  assert (config.bowl_litres, type(config.bowl_litres)) == (4.0, float)
   assert (config.poll_interval, config.idle_poll_interval, config.request_timeout, config.retries) == (
     5, 60, 8, 0,
   )
@@ -134,6 +137,9 @@ def test_environment_overrides(tmp_path, monkeypatch):
   ('ip = "192.0.2.10"', 'ip = "192.0.2.10"\nsensor_slope = 3'),
   ('ip = "192.0.2.10"', 'ip = "192.0.2.10"\nsensor_slope = 0'),
   ('ip = "192.0.2.10"', 'ip = "192.0.2.10"\nsensor_intercept = "3"'),
+  ('ip = "192.0.2.10"', 'ip = "192.0.2.10"\nbowl_litres = 0'),
+  ('ip = "192.0.2.10"', 'ip = "192.0.2.10"\nbowl_litres = 12'),
+  ('ip = "192.0.2.10"', 'ip = "192.0.2.10"\nbowl_litres = "3"'),
   ('ip = "192.0.2.10"', 'ip = "192.0.2.10"\nsensor_intercept = true'),
   ('name = "Мультиварка"', 'name = "line\\nbreak"'),
   ('name = "Мультиварка"', 'name = "x"\nlanguage = "de"'),

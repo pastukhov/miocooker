@@ -41,6 +41,10 @@ devices = "devices.json"      # The cookers of the account with their tokens
 # sensor_intercept by 1; colder, raise it.
 sensor_slope = 0.846
 sensor_intercept = 2.86
+# The recipes on the page are written for a 3-litre bowl and scale their grams
+# and millilitres to this volume. The cooker does not report the size of its
+# bowl: set 4 here if yours is the 4-litre one.
+bowl_litres = 3.0
 
 [web]
 # A page with the state and the programs, http://127.0.0.1:8098 on the machine

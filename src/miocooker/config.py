@@ -29,6 +29,10 @@ LANGUAGES = ("ru", "en")
 # a thermometer on one cooker; see "Sous-vide" in the README.
 SENSOR_SLOPE = 0.846
 SENSOR_INTERCEPT = 2.86
+# The recipes of the page are written for this bowl; their grams and millilitres
+# follow its volume. The cooker does not say how big its bowl is, and one model
+# comes with more than one, so it is set here.
+BOWL_LITRES = 3.0
 
 
 @dataclass(frozen=True)
@@ -79,6 +83,7 @@ class Config:
   allow_raw: bool = False
   sensor_slope: float = SENSOR_SLOPE
   sensor_intercept: float = SENSOR_INTERCEPT
+  bowl_litres: float = BOWL_LITRES
   mqtt_host: str = "localhost"
   mqtt_port: int = 1883
   mqtt_tls: bool = False
@@ -231,6 +236,7 @@ def cooker_connection(cooker: dict, devices: Path | None) -> dict:
     "sensor_intercept": number(
       cooker, "sensor_intercept", SENSOR_INTERCEPT, -20, 20, label="cooker.sensor_intercept"
     ),
+    "bowl_litres": float(number(cooker, "bowl_litres", BOWL_LITRES, 1, 10, label="cooker.bowl_litres")),
   }
 
 

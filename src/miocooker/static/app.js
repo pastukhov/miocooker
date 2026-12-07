@@ -17,6 +17,8 @@
       temperature: "Температура",
       choose: "Выберите программу", unit: "мин", start: "Запустить", stop: "Остановить",
       since: "с", degrees: "°C", target: "цель",
+      recipe: "Рецепт", ingredients: "Ингредиенты", steps: "Приготовление",
+      untested: "Рецепты написаны под программы и ещё не проверены в этой мультиварке.",
       delay: "Начать через", ready: (time, tomorrow) => tomorrow ? `готово завтра к ${time}` : `готово к ${time}`,
       later: (length) => `старт через ${length}`,
       day: "вместе с программой дольше суток: уменьшите задержку",
@@ -54,6 +56,8 @@
       temperature: "Temperature",
       choose: "Choose a program", unit: "min", start: "Start", stop: "Stop",
       since: "since", degrees: "°C", target: "target",
+      recipe: "Recipe", ingredients: "Ingredients", steps: "Method",
+      untested: "The recipes are written for the programs and have not been tried on the cooker yet.",
       delay: "Start in", ready: (time, tomorrow) => tomorrow ? `ready tomorrow at ${time}` : `ready at ${time}`,
       later: (length) => `starts in ${length}`,
       day: "longer than a day with the program: a shorter delay",
@@ -102,10 +106,13 @@
   const setupBlock = byId("setup"), setupCode = byId("setup-code"), setupStatus = byId("setup-status");
   const setupRetry = byId("setup-retry");
   const blocked = byId("blocked");
+  const recipeBlock = byId("recipe");
 
   let view = { language: "ru", programs: [], state: null, reachable: null, hold_running: null, auto_keep_warm: null };
   let t = TEXT.ru, built = null, lost = false, busy = false, chosen = "", filledFor = null, laterFor = null;
   let shown = "", shownMode = "", warmthPending = null;
+  // The dish of every program in amounts for the bowl: asked for once per language of the page.
+  let book = null, booked = null, shownRecipe = "";
 
   const set = (element, text) => {
     if (element.textContent !== text) element.textContent = text;
@@ -267,6 +274,7 @@
       blocked.hidden = true;
       stop.hidden = true;
       start.hidden = true;
+      recipeBlock.hidden = true;
       set(message, "");
       if (!lost) renderSetup(setup);
       return;
@@ -386,6 +394,56 @@
     const note = lost ? "" : cooking ? t.whileCooking : away ? t.whileAway : "";
     set(blocked, note);
     blocked.hidden = !note;
+
+    // The dish of the program on show. It is written out afresh for another program, another bowl.
+    const dish = program ? book && book.recipes[program.id] : null;
+    recipeBlock.hidden = !dish;
+    if (dish) {
+      set(byId("recipe-kind"), t.recipe);
+      set(byId("ingredients-title"), t.ingredients);
+      set(byId("steps-title"), t.steps);
+      set(byId("recipe-untested"), t.untested);
+    }
+    const key = dish ? `${program.id}|${book.language}|${book.bowl}` : "";
+    if (dish && key !== shownRecipe) {
+      shownRecipe = key;
+      set(byId("recipe-title"), dish.title);
+      set(byId("recipe-sub"), [book.bowl, dish.servings].filter(Boolean).join(" · "));
+      byId("ingredients").replaceChildren(...dish.ingredients.map((line) => {
+        const row = document.createElement("li"), name = document.createElement("span");
+        name.textContent = line.name;
+        if (line.note) {
+          const note = document.createElement("span");
+          note.className = "note";
+          note.textContent = line.note;
+          name.append(note);
+        }
+        const amount = document.createElement("span");
+        amount.className = "amount";
+        amount.textContent = line.amount;
+        row.append(name, amount);
+        return row;
+      }));
+      byId("steps").replaceChildren(...dish.steps.map((step) => {
+        const row = document.createElement("li");
+        row.textContent = step;
+        return row;
+      }));
+      set(byId("recipe-note"), dish.note || "");
+      byId("recipe-note").hidden = !dish.note;
+    }
+  }
+
+  async function loadRecipes(language) {
+    try {
+      const response = await fetch("/api/recipes", { cache: "no-store", headers: { Accept: "application/json" } });
+      if (!response.ok) throw new Error(String(response.status));
+      book = await response.json();
+      booked = language;
+      render();
+    } catch (error) {
+      // The next poll asks again; what was read before stays on show.
+    }
   }
 
   // Sends one command; true when the gateway took it.
@@ -512,6 +570,7 @@
       t = TEXT[view.language] || TEXT.ru;
       // While the sign-in is shown there are no programs to list; they come with the cooker.
       if (built !== view.language && !view.setup) buildPrograms();
+      if (booked !== view.language && !view.setup) loadRecipes(view.language);
       set(byId("name"), view.name);
       document.title = view.name;
     } catch (error) {

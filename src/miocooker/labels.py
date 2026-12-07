@@ -53,7 +53,8 @@ def stage_label(state: int | None, language: str = "ru") -> str | None:
   return labels[language == "ru"] if labels else f"Stage {state}"
 
 
-def _russian_form(number: int, one: str, few: str, many: str) -> str:
+def russian_form(number: int, one: str, few: str, many: str) -> str:
+  """The form of a word after a number: 1 зубчик, 2 зубчика, 5 зубчиков."""
   if number % 10 == 1 and number % 100 != 11:
     return one
   if number % 10 in (2, 3, 4) and number % 100 not in (12, 13, 14):
@@ -71,7 +72,7 @@ def _unit(value: int, language: str, forms: tuple, *, after: bool = False) -> st
     return forms[3] if value == 1 else forms[4]
   if after:
     return forms[1] if value % 10 == 1 and value % 100 != 11 else forms[2]
-  return _russian_form(value, *forms[:3])
+  return russian_form(value, *forms[:3])
 
 
 def _in_words(minutes: int, language: str, *, after: bool = False) -> str:
