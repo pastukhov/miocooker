@@ -96,16 +96,17 @@ async def test_state(panel):
   # Then the dishes that are a hold: their water temperature and time; the multicooker's are the cook's.
   assert view["programs"][len(PROGRAMS) + 1] == {
     "id": "stewing", "name": "Тушение", "description": "Мясо, птица, овощи и рагу: долгое тушение",
-    "minutes": 120, "temperature_min": 95, "temperature_max": 95, "temperature": 95,
+    "minutes": 120, "duration": "2 часа", "temperature_min": 95, "temperature_max": 95, "temperature": 95,
     "minutes_min": 1, "minutes_max": 720, "schedule": False, "warm_after": False,
   }
   # Then the recipes in steps: the time of all their steps together, and nothing else to set.
   assert view["programs"][-2:] == [{
     "id": "bread", "name": "Хлеб", "description": "Тесто подходит час, затем хлеб печётся 50 минут",
-    "minutes": 110, "minutes_min": 110, "minutes_max": 110, "schedule": False, "warm_after": False,
+    "minutes": 110, "minutes_min": 110, "minutes_max": 110, "duration": "1 час 50 минут",
+    "schedule": False, "warm_after": False,
   }, {
     "id": "pilaf", "name": "Плов", "description": "15 минут кипит, затем полчаса томится при 85 °C",
-    "minutes": 45, "minutes_min": 45, "minutes_max": 45, "schedule": False, "warm_after": False,
+    "minutes": 45, "minutes_min": 45, "minutes_max": 45, "duration": "45 минут", "schedule": False, "warm_after": False,
   }]
   multicooker = view["programs"][-3]
   assert (multicooker["id"], multicooker["temperature_min"], multicooker["temperature_max"], multicooker["temperature"]) == (

@@ -138,6 +138,7 @@ def view(bridge, config) -> dict:
       "name": known.name_ru if russian else known.name,
       "description": known.description_ru if russian else known.description,
       "minutes": minutes, "minutes_min": profiles.HOLD_MINUTES[0], "minutes_max": profiles.HOLD_MINUTES[1],
+      "duration": labels.duration_text(minutes, language=language),
       "temperature_min": low if manual else water, "temperature_max": high if manual else water,
       "temperature": water,
       "schedule": False, "warm_after": False,
@@ -152,6 +153,7 @@ def view(bridge, config) -> dict:
       "name": known.name_ru if russian else known.name,
       "description": known.description_ru if russian else known.description,
       "minutes": total, "minutes_min": total, "minutes_max": total,
+      "duration": labels.duration_text(total, language=language),  # what the page writes for a fixed time
       "schedule": False, "warm_after": False,
     }
 
